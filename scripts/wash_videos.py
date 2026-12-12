@@ -228,10 +228,54 @@ def stock_counts(items, used_files, broken_files):
     }
 
 
+def _group_key(item):
+    """
+    Kunci kelompok untuk pengambilan bergiliran antar-folder produk.
+
+    Winning dikelompokkan per label produk/merk. Reguler: subfolder di
+    dalam batch-* adalah folder produk; file langsung di batch-* adalah
+    satu kelompok campuran (urutan batch tertua tetap berlaku). Folder
+    tingkat atas non-batch (mis. produk-cushion/) adalah kelompoknya
+    sendiri.
+    """
+    info = classify(item["rel_id"])
+    if info["lane"] == "winning":
+        return ("winning", info["label"])
+    parts = [p for p in str(item["rel_id"]).replace("\\", "/").split("/") if p]
+    folders = parts[:-1]
+    if not folders:
+        return ("regular", "")
+    if folders[0].lower().startswith(("batch-", "batch_")):
+        return ("regular", folders[1].lower() if len(folders) > 1 else "")
+    return ("regular", folders[0].lower())
+
+
+def _round_robin(pool):
+    """Bergiliran satu-satu antar kelompok, urutan dalam kelompok tetap."""
+    groups = {}
+    order = []
+    for item in pool:
+        key = _group_key(item)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(item)
+    result = []
+    index = 0
+    while len(result) < len(pool):
+        for key in order:
+            if index < len(groups[key]):
+                result.append(groups[key][index])
+        index += 1
+    return result
+
+
 def select_stock(items, used_files, broken_files, mode, keyword, count):
     """
     Pilih stok sesuai jalur. Mengembalikan dict:
-      selected        list item terpilih (maks count, tertua dulu)
+      selected        list item terpilih (maks count; bergiliran
+                      satu-satu antar folder produk, tertua dulu di
+                      dalam tiap folder)
       available       jumlah belum terpakai di jalur ini
       matched_folders ada folder yang cocok jalur/kata kunci
       labels          label winning yang tersedia (untuk pesan error)
@@ -262,7 +306,7 @@ def select_stock(items, used_files, broken_files, mode, keyword, count):
             continue
         pool.append(item)
     return {
-        "selected": pool[:count],
+        "selected": _round_robin(pool)[:count],
         "available": len(pool),
         "matched_folders": matched,
         "labels": labels,

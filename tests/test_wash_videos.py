@@ -49,13 +49,39 @@ def test_regular_hanya_batch_tertua_dulu():
     assert result["available"] == 3
 
 
-def test_winning_semua_tertua_dulu():
+def test_winning_semua_bergiliran_antar_produk():
     result = wv.select_stock(STOCK, set(), set(), "winning", "", 10)
     assert rels(result["selected"]) == [
         "winning-cushion-merk-a-13des/w1.mp4",
-        "winning-cushion-merk-a-14des/w2.mp4",
         "winning-cushion-merk-b-15des/w3.mp4",
         "winning-tas-merk-c-15des/w4.mp4",
+        "winning-cushion-merk-a-14des/w2.mp4",
+    ]
+
+
+def test_reguler_bergiliran_antar_folder_produk():
+    stock = items(
+        "produk-cushion/c1.mp4", "produk-cushion/c2.mp4", "produk-cushion/c3.mp4",
+        "produk-tas/t1.mp4", "produk-tas/t2.mp4", "produk-tas/t3.mp4",
+        "produk-sepatu/s1.mp4", "produk-sepatu/s2.mp4", "produk-sepatu/s3.mp4",
+    )
+    result = wv.select_stock(stock, set(), set(), "regular", "", 7)
+    assert rels(result["selected"]) == [
+        "produk-cushion/c1.mp4", "produk-sepatu/s1.mp4", "produk-tas/t1.mp4",
+        "produk-cushion/c2.mp4", "produk-sepatu/s2.mp4", "produk-tas/t2.mp4",
+        "produk-cushion/c3.mp4",
+    ]
+
+
+def test_reguler_folder_produk_di_dalam_batch():
+    stock = items(
+        "batch-13des/cushion/c1.mp4", "batch-13des/cushion/c2.mp4",
+        "batch-13des/tas/t1.mp4", "batch-13des/tas/t2.mp4",
+    )
+    result = wv.select_stock(stock, set(), set(), "regular", "", 4)
+    assert rels(result["selected"]) == [
+        "batch-13des/cushion/c1.mp4", "batch-13des/tas/t1.mp4",
+        "batch-13des/cushion/c2.mp4", "batch-13des/tas/t2.mp4",
     ]
 
 
