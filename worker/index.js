@@ -150,6 +150,7 @@ function defaultTopicState() {
     listing_until: 0,
     stock_cache: null,
     low_stock_warned_date: null,
+    hooks: [],
   };
 }
 
@@ -174,6 +175,7 @@ function parseTopicState(raw) {
     if (typeof p.listing_until === "number" && Number.isFinite(p.listing_until)) state.listing_until = p.listing_until;
     if (p.stock_cache && typeof p.stock_cache === "object") state.stock_cache = p.stock_cache;
     if (typeof p.low_stock_warned_date === "string") state.low_stock_warned_date = p.low_stock_warned_date;
+    if (Array.isArray(p.hooks)) state.hooks = p.hooks.filter((x) => typeof x === "string").slice(-200);
   } catch (err) {
     console.error("Gagal parse state topik:", String(err));
   }
@@ -461,10 +463,12 @@ const USAGE_TEXT = [
   "/resetstok — reset catatan terpakai topik ini",
   "/batal — batalkan proses yang menunggu input",
   "/id — lihat ID chat dan topik ini",
+  "hook: <teks> — simpan hook + buat variasi gaya serupa",
+  "/hooklist — lihat hook tersimpan",
   "/help — panduan ini",
 ].join("\n");
 
-const COMMANDS_VERSION = "2026-12-12-v1";
+const COMMANDS_VERSION = "2026-12-12-v2";
 const BOT_COMMANDS = [
   { command: "start", description: "Panduan penggunaan bot" },
   { command: "folder", description: "Atur folder induk stok-video" },
@@ -476,6 +480,7 @@ const BOT_COMMANDS = [
   { command: "resetstok", description: "Reset catatan stok terpakai" },
   { command: "batal", description: "Batalkan proses yang menunggu" },
   { command: "id", description: "Lihat ID chat dan topik ini" },
+  { command: "hooklist", description: "Lihat hook tersimpan" },
   { command: "help", description: "Panduan penggunaan bot" },
 ];
 
@@ -497,6 +502,49 @@ async function ensureBotCommands(env) {
     }
   } catch (err) {
     console.error("ensureBotCommands error:", String(err));
+  }
+}
+
+function parseHook(text) {
+  const trimmed = (text || "").trim();
+  const match = trimmed.match(/^(?:\/hook(?:@[a-zA-Z0-9_]+)?|hook)\s*[:\-]?\s+(.+)$/is);
+  if (!match) return null;
+  const hook = match[1].trim();
+  return hook.length >= 3 && hook.length <= 300 ? hook : null;
+}
+
+async function generateHookVariants(env, hook, savedHooks) {
+  const key = (env.GEMINI_API_KEY || "").trim();
+  if (!key) return null;
+  const examples = savedHooks.slice(-5).filter((h) => h !== hook);
+  const prompt = [
+    "Kamu penulis hook video TikTok affiliate Indonesia.",
+    "Buat 10 variasi hook BARU dengan gaya bahasa, ritme, dan struktur yang mirip hook contoh,",
+    "tapi kata-katanya berbeda dan tetap natural seperti orang Indonesia bicara.",
+    "Setiap hook maksimal 12 kata, kuat di 3 detik pertama, tanpa emoji, tanpa tanda kutip.",
+    "Balas HANYA daftar bernomor 1-10, tanpa penjelasan.",
+    "",
+    `Hook contoh: ${hook}`,
+    ...(examples.length ? ["", "Hook lain yang pernah disimpan (ikuti gayanya):", ...examples.map((h) => `- ${h}`)] : []),
+  ].join("\n");
+  try {
+    const response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.9, maxOutputTokens: 600 },
+        }),
+      }
+    );
+    const data = await response.json().catch(() => null);
+    const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+    return text.trim() || null;
+  } catch (err) {
+    console.error("Gemini hook error:", String(err));
+    return null;
   }
 }
 
@@ -583,6 +631,32 @@ async function handleTelegramUpdate(request, env) {
     const reply = (message) => sendTelegramMessage(env, chatId, message, threadId);
     const ok = () => new Response("OK", { status: 200 });
 
+    // --- Jalur hook: lempar hook, tersimpan + variasi gaya serupa ---
+    const hookText = parseHook(text);
+    if (hookText) {
+      if (!env.STOCK_STORE) {
+        await reply(KV_MISSING_WARNING);
+        return ok();
+      }
+      const state = await readTopicState(env, chatId, threadId);
+      if (!state.hooks.includes(hookText)) {
+        state.hooks = [...state.hooks, hookText].slice(-200);
+        await writeTopicState(env, key, state);
+      }
+      const variants = await generateHookVariants(env, hookText, state.hooks);
+      if (variants) {
+        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). Variasi gaya serupa:\n\n${variants}`);
+      } else if (!(env.GEMINI_API_KEY || "").trim()) {
+        await reply(
+          `✅ Hook tersimpan (total ${state.hooks.length}).\n` +
+            "⚠️ Variasi otomatis belum aktif: secret GEMINI_API_KEY belum dipasang di Worker."
+        );
+      } else {
+        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). ⚠️ Variasi gagal dibuat, coba lempar lagi.`);
+      }
+      return ok();
+    }
+
     // --- Jalur ambil (teks biasa maupun /ambil) ---
     const ambil = parseAmbil(text);
     if (ambil.matched) {
@@ -656,6 +730,20 @@ async function handleTelegramUpdate(request, env) {
       const name = command.name;
       if (name === "start" || name === "help") {
         await reply(USAGE_TEXT);
+        return ok();
+      }
+      if (name === "hooklist") {
+        if (!env.STOCK_STORE) {
+          await reply(KV_MISSING_WARNING);
+          return ok();
+        }
+        const hookState = await readTopicState(env, chatId, threadId);
+        await reply(
+          hookState.hooks.length
+            ? `🪝 Hook tersimpan (${hookState.hooks.length}):\n` +
+                hookState.hooks.slice(-30).map((h, i) => `${i + 1}. ${h}`).join("\n")
+            : "🪝 Belum ada hook tersimpan. Lempar hook dengan format: hook: <teks hook>"
+        );
         return ok();
       }
       if (name === "id") {
@@ -1187,6 +1275,7 @@ export default {
 // Diekspor untuk tes unit (node --test); tidak dipakai runtime Worker.
 export const __test = {
   parseAmbil,
+  parseHook,
   buildClientPayload,
   isChatAllowed,
   parseTopicState,
