@@ -316,261 +316,54 @@ function githubConfig(env) {
 
 async function dispatchToGitHub(env, clientPayload) {
   const { owner, repo, pat } = githubConfig(env);
-  try {
-    const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/dispatches`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${pat}`,
-        Accept: "application/vnd.github+json",
-        "User-Agent": "Telegram-iPhone-Stock-Worker",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ event_type: "stock_batch", client_payload: clientPayload }),
-    });
-    const ok = response.status >= 200 && response.status < 300;
-    return { ok, status: response.status, detail: ok ? "" : await response.text().catch(() => "") };
-  } catch (err) {
-    console.error("GitHub dispatch error:", String(err));
-    return { ok: false, status: 0, detail: String(err) };
-  }
-}
-
-// client_payload MAKSIMAL 10 properti tingkat atas (batas GitHub,
-// pernah HTTP 422 di bot lama). Di sini tepat 10 properti. Daftar
-// used_files/broken_files TIDAK dikirim: Actions mengambilnya dari
-// POST /used-files agar payload tetap kecil untuk stok ribuan.
-function buildClientPayload({ chatId, threadId, key, state, count, mode, keyword, job, source }) {
-  return {
-    chat_id: String(chatId),
-    thread_id: threadId ? String(threadId) : "",
-    topic_key: key,
-    count: String(count || 0),
-    folder_url: state.folder_url || "",
-    mode: mode || "regular",
-    keyword: keyword || "",
-    job: job || "ambil",
-    source: source || "mixed",
-    requested_at: String(Date.now()),
-  };
-}
-
-async function dispatchAmbil(env, { chatId, threadId, key, state, count, mode, keyword, source }) {
-  if (state.rendering_until > Date.now()) return { status: "busy" };
-  const gh = githubConfig(env);
-  if (!gh.owner || !gh.repo || !gh.pat) return { status: "config" };
-  const previous = {
-    last_taken_date: state.last_taken_date,
-    today_count: state.today_count,
-    rendering_until: state.rendering_until,
-  };
-  recordTaken(state, count);
-  state.awaiting_ambil = false;
-  state.awaiting_folder = false;
-  state.rendering_until = Date.now() + RENDER_LOCK_MS;
-  await writeTopicState(env, key, state);
-  const result = await dispatchToGitHub(
-    env,
-    buildClientPayload({ chatId, threadId, key, state, count, mode, keyword, job: "ambil", source })
-  );
-  if (!result.ok) {
-    console.error(`GitHub dispatch gagal: HTTP ${result.status}`);
-    state.last_taken_date = previous.last_taken_date;
-    state.today_count = previous.today_count;
-    state.rendering_until = previous.rendering_until;
-    await writeTopicState(env, key, state);
-    return { status: "failed", httpStatus: result.status, detail: result.detail };
-  }
-  return { status: "dispatched" };
-}
-
-async function dispatchStok(env, { chatId, threadId, key, state }) {
-  if (state.listing_until > Date.now()) return { status: "busy" };
-  const gh = githubConfig(env);
-  if (!gh.owner || !gh.repo || !gh.pat) return { status: "config" };
-  state.listing_until = Date.now() + LISTING_LOCK_MS;
-  await writeTopicState(env, key, state);
-  const result = await dispatchToGitHub(
-    env,
-    buildClientPayload({ chatId, threadId, key, state, count: 0, mode: "regular", keyword: "", job: "stok" })
-  );
-  if (!result.ok) {
-    state.listing_until = 0;
-    await writeTopicState(env, key, state);
-    return { status: "failed", httpStatus: result.status, detail: result.detail };
-  }
-  return { status: "dispatched" };
-}
-
-function formatStockCache(cache) {
-  if (!cache) return null;
-  const lines = ["📦 Stok terakhir terdata:"];
-  const regular = cache.regular || {};
-  lines.push(`• Reguler: sisa ${regular.unused ?? "?"} dari ${regular.total ?? "?"} video`);
-  const sources = cache.sources || {};
-  if (sources.batch || sources.product) {
-    const batch = sources.batch || {};
-    const product = sources.product || {};
-    lines.push(`  - 📦 Batch: sisa ${batch.unused ?? "?"} dari ${batch.total ?? "?"}`);
-    lines.push(`  - 🛍️ Produk: sisa ${product.unused ?? "?"} dari ${product.total ?? "?"}`);
-    const folders = sources.product_folders || {};
-    for (const name of Object.keys(folders).sort()) {
-      const entry = folders[name] || {};
-      lines.push(`      ${name}: sisa ${entry.unused ?? "?"} dari ${entry.total ?? "?"}`);
-    }
-  }
-  const winning = cache.winning || {};
-  const labels = Object.keys(winning).sort();
-  if (labels.length) {
-    lines.push("• Winning:");
-    for (const label of labels) {
-      const item = winning[label] || {};
-      lines.push(`  - ${label}: sisa ${item.unused ?? "?"} dari ${item.total ?? "?"}`);
-    }
-  } else {
-    lines.push("• Winning: belum ada folder winning terdata");
-  }
-  if (cache.updated_at) lines.push(`🕒 Terakhir diperbarui: ${cache.updated_at}`);
-  return lines.join("\n");
-}
-
-const USAGE_TEXT = [
-  "🎬 Stok Video iPhone",
-  "",
-  "1️⃣ Atur folder induk Drive sekali: /folder lalu kirim link folder",
-  "    stok-video, atau langsung /folder <link>. Isi folder:",
-  "    • batch/batch-<tanggal>/      kumpulan batch campuran",
-  "    • produk/<nama-produk>/       kumpulan folder produk",
-  "    • winning-<produk>-<merk>-<tanggal>/   stok winning berlabel",
-  "    Folder harus dibagikan 'siapa saja yang memiliki link'.",
-  "",
-  "2️⃣ Ambil video (maks 50 per permintaan, tanpa batas harian):",
-  "    • ambil 20               reguler; bila ada batch + folder",
-  "                             produk, bot tanya mau dari mana",
-  "    • ambil batch 20         dari batch campuran saja",
-  "    • ambil produk 20        rotasi antar folder produk saja",
-  "    • ambil campur 20        batch + produk bergiliran",
-  "    • ambil winning 20       semua stok winning",
-  "    • ambil cushion merk a 20  winning cushion merk A saja",
-  "    Stok winning tidak terkuras oleh 'ambil N' biasa, dan",
-  "    kekurangan stok winning tidak diisi dari batch reguler.",
-  "",
-  "Video dicuci bersih: H.264 1080x1920 30fps, metadata dibuang,",
-  "tanpa audio, tanpa outro, durasi utuh. Anti-duplikat per topik.",
-  "",
-  "Perintah:",
-  "/folder — atur folder induk stok-video topik ini",
-  "/cekfolder — lihat folder & status topik ini",
-  "/stok — hitung stok reguler + winning per label",
-  "/ambil — ambil video, mis. /ambil 20 atau /ambil cushion 20",
-  "/jadwal — ambil reguler otomatis harian, mis. /jadwal 05:30 20",
-  "/reminder — pengingat pagi & stok menipis on/off",
-  "/resetstok — reset catatan terpakai topik ini",
-  "/batal — batalkan proses yang menunggu input",
-  "/id — lihat ID chat dan topik ini",
-  "hook: <teks> — simpan hook + buat variasi gaya serupa",
-  "/hooklist — lihat hook tersimpan",
-  "/modehook — jadikan topik ini khusus hook",
-  "/modevideo — jadikan topik ini khusus video",
-  "/modesemua — topik ini bisa hook + video",
-  "/help — panduan ini",
-].join("\n");
-
-const COMMANDS_VERSION = "2026-12-12-v3";
-const BOT_COMMANDS = [
-  { command: "start", description: "Panduan penggunaan bot" },
-  { command: "folder", description: "Atur folder induk stok-video" },
-  { command: "cekfolder", description: "Lihat folder & status topik ini" },
-  { command: "stok", description: "Hitung stok reguler + winning per label" },
-  { command: "ambil", description: "Ambil video, mis. /ambil 20" },
-  { command: "jadwal", description: "Ambil reguler otomatis harian" },
-  { command: "reminder", description: "Pengingat pagi & stok menipis on/off" },
-  { command: "resetstok", description: "Reset catatan stok terpakai" },
-  { command: "batal", description: "Batalkan proses yang menunggu" },
-  { command: "id", description: "Lihat ID chat dan topik ini" },
-  { command: "hooklist", description: "Lihat hook tersimpan" },
-  { command: "modehook", description: "Topik ini khusus hook" },
-  { command: "modevideo", description: "Topik ini khusus video" },
-  { command: "modesemua", description: "Topik ini bisa hook + video" },
-  { command: "help", description: "Panduan penggunaan bot" },
-];
-
-async function ensureBotCommands(env) {
-  if (!env.STOCK_STORE || !env.TELEGRAM_BOT_TOKEN) return;
-  try {
-    if ((await env.STOCK_STORE.get("meta:commands_version")) === COMMANDS_VERSION) return;
-    const response = await fetch(
-      `https://api.telegram.org/bot${(env.TELEGRAM_BOT_TOKEN || "").trim()}/setMyCommands`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ commands: BOT_COMMANDS }),
+  const models = [
+    (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim(),
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  let lastError = "tidak diketahui";
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.9, maxOutputTokens: 600 },
+              safetySettings: [
+                { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+                { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_ONLY_HIGH" },
+              ],
+            }),
+          }
+        );
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          lastError = data?.error?.message || `HTTP ${response.status}`;
+          console.error("Gemini hook error:", model, lastError);
+          // 429/503 = sibuk/kuota sesaat: coba lagi / model cadangan.
+          // Error lain (key salah, model mati) langsung ke model berikutnya.
+          if (response.status === 429 || response.status === 503) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          break;
+        }
+        const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+        if (text.trim()) return { text: text.trim(), error: null };
+        lastError = `Gemini tidak memberi hasil (${data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "respons kosong"})`;
+        break;
+      } catch (err) {
+        lastError = String(err);
+        console.error("Gemini hook error:", model, lastError);
+        await new Promise((r) => setTimeout(r, 1000));
       }
-    );
-    const data = await response.json().catch(() => ({}));
-    if (data && data.ok) {
-      await env.STOCK_STORE.put("meta:commands_version", COMMANDS_VERSION);
     }
-  } catch (err) {
-    console.error("ensureBotCommands error:", String(err));
   }
-}
-
-function parseHook(text) {
-  const trimmed = (text || "").trim();
-  const match = trimmed.match(/^(?:\/hook(?:@[a-zA-Z0-9_]+)?|hook)\s*[:\-]?\s+(.+)$/is);
-  if (!match) return null;
-  const hook = match[1].trim();
-  return hook.length >= 3 && hook.length <= 300 ? hook : null;
-}
-
-async function generateHookVariants(env, hook, savedHooks, generatedHooks = []) {
-  const key = (env.GEMINI_API_KEY || "").trim();
-  if (!key) return { text: null, error: "key belum terpasang" };
-  const examples = savedHooks.slice(-5).filter((h) => h !== hook);
-  const prompt = [
-    "Kamu penulis hook video TikTok affiliate Indonesia.",
-    "Buat 10 variasi hook BARU dengan gaya bahasa, ritme, dan struktur yang mirip hook contoh,",
-    "tapi kata-katanya berbeda dan tetap natural seperti orang Indonesia bicara.",
-    "Setiap hook maksimal 12 kata, kuat di 3 detik pertama, tanpa emoji, tanpa tanda kutip.",
-    "Balas HANYA daftar bernomor 1-10, tanpa penjelasan.",
-    "",
-    `Hook contoh: ${hook}`,
-    ...(examples.length ? ["", "Hook lain yang pernah disimpan (ikuti gayanya):", ...examples.map((h) => `- ${h}`)] : []),
-    ...(generatedHooks.length ? ["", "JANGAN ulangi atau parafrase dekat hook berikut yang sudah pernah dibuat:", ...generatedHooks.slice(-50).map((h) => `- ${h}`)] : []),
-  ].join("\n");
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${(env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim()}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.9, maxOutputTokens: 600 },
-          safetySettings: [
-            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-            { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_ONLY_HIGH" },
-          ],
-        }),
-      }
-    );
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      const detail = data?.error?.message || `HTTP ${response.status}`;
-      console.error("Gemini hook error:", detail);
-      return { text: null, error: detail.slice(0, 200) };
-    }
-    const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
-    if (!text.trim()) {
-      const reason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "respons kosong";
-      console.error("Gemini hook kosong:", reason);
-      return { text: null, error: `Gemini tidak memberi hasil (${reason})` };
-    }
-    return { text: text.trim(), error: null };
-  } catch (err) {
-    console.error("Gemini hook error:", String(err));
-    return { text: null, error: String(err).slice(0, 200) };
-  }
+  return { text: null, error: lastError.slice(0, 200) };
 }
 
 function parseHookVariants(text) {
