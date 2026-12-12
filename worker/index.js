@@ -538,39 +538,52 @@ async function generateHookVariants(env, hook, savedHooks, generatedHooks = []) 
     ...(examples.length ? ["", "Hook lain yang pernah disimpan (ikuti gayanya):", ...examples.map((h) => `- ${h}`)] : []),
     ...(generatedHooks.length ? ["", "JANGAN ulangi atau parafrase dekat hook berikut yang sudah pernah dibuat:", ...generatedHooks.slice(-50).map((h) => `- ${h}`)] : []),
   ].join("\n");
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${(env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim()}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.9, maxOutputTokens: 600 },
-          safetySettings: [
-            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-            { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_ONLY_HIGH" },
-          ],
-        }),
+  const models = [
+    (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim(),
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  let lastError = "tidak diketahui";
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.9, maxOutputTokens: 600 },
+              safetySettings: [
+                { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+                { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_ONLY_HIGH" },
+              ],
+            }),
+          }
+        );
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          lastError = data?.error?.message || `HTTP ${response.status}`;
+          console.error("Gemini hook error:", model, lastError);
+          if (response.status === 429 || response.status === 503) {
+            await new Promise((r) => setTimeout(r, 1500));
+            continue;
+          }
+          break;
+        }
+        const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+        if (text.trim()) return { text: text.trim(), error: null };
+        lastError = `Gemini tidak memberi hasil (${data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "respons kosong"})`;
+        break;
+      } catch (err) {
+        lastError = String(err);
+        console.error("Gemini hook error:", model, lastError);
+        await new Promise((r) => setTimeout(r, 1000));
       }
-    );
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      const detail = data?.error?.message || `HTTP ${response.status}`;
-      console.error("Gemini hook error:", detail);
-      return { text: null, error: detail.slice(0, 200) };
     }
-    const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
-    if (!text.trim()) {
-      const reason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "respons kosong";
-      console.error("Gemini hook kosong:", reason);
-      return { text: null, error: `Gemini tidak memberi hasil (${reason})` };
-    }
-    return { text: text.trim(), error: null };
-  } catch (err) {
-    console.error("Gemini hook error:", String(err));
-    return { text: null, error: String(err).slice(0, 200) };
   }
+  return { text: null, error: lastError.slice(0, 200) };
 }
 
 function parseHookVariants(text) {
