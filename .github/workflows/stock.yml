@@ -1,0 +1,129 @@
+name: iPhone Stock Cloud
+
+on:
+  repository_dispatch:
+    types: [stock_batch]
+  # Manual untuk tes dari tab Actions (isi input sesuai kebutuhan).
+  workflow_dispatch:
+    inputs:
+      chat_id:
+        description: "Chat ID Telegram tujuan"
+        required: true
+      thread_id:
+        description: "Thread ID topik (kosongkan bila tanpa topik)"
+        required: false
+        default: ""
+      topic_key:
+        description: "Topic key KV, mis. topic:-100xxx:123"
+        required: false
+        default: ""
+      folder_url:
+        description: "Link folder induk stok-video"
+        required: true
+      count:
+        description: "Jumlah video (1-50)"
+        required: false
+        default: "1"
+      mode:
+        description: "regular | winning | keyword"
+        required: false
+        default: "regular"
+      keyword:
+        description: "Kata kunci winning (mode keyword)"
+        required: false
+        default: ""
+      job:
+        description: "ambil | stok"
+        required: false
+        default: "ambil"
+
+jobs:
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Satu batch per topik pada satu waktu; topik berbeda paralel.
+    concurrency:
+      group: stock-${{ github.event.client_payload.topic_key || inputs.topic_key || github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instal FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Siapkan Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache paket pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-gdown-requests-py312-v1
+
+      - name: Instal dependensi Python
+        run: pip install gdown requests
+
+      - name: Cuci dan kirim video ke Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          MARK_USED_SECRET: ${{ secrets.MARK_USED_SECRET }}
+          CHAT_ID: ${{ github.event.client_payload.chat_id || inputs.chat_id }}
+          THREAD_ID: ${{ github.event.client_payload.thread_id || inputs.thread_id }}
+          TOPIC_KEY: ${{ github.event.client_payload.topic_key || inputs.topic_key }}
+          FOLDER_URL: ${{ github.event.client_payload.folder_url || inputs.folder_url }}
+          COUNT: ${{ github.event.client_payload.count || inputs.count || '1' }}
+          MODE: ${{ github.event.client_payload.mode || inputs.mode || 'regular' }}
+          KEYWORD: ${{ github.event.client_payload.keyword || inputs.keyword }}
+          JOB: ${{ github.event.client_payload.job || inputs.job || 'ambil' }}
+        run: |
+          # Repo publik: samarkan nilai sensitif dari log workflow.
+          echo "::add-mask::$CHAT_ID"
+          if [ -n "$FOLDER_URL" ]; then echo "::add-mask::$FOLDER_URL"; fi
+          if [ -n "$TOPIC_KEY" ]; then echo "::add-mask::$TOPIC_KEY"; fi
+          python scripts/wash_videos.py
+
+      # Jaring pengaman kegagalan di luar skrip Python (instalasi,
+      # timeout, pembatalan): buka kunci render topik (batch_done)
+      # dan beri tahu Telegram.
+      - name: Notifikasi Telegram jika gagal
+        if: failure() || cancelled()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          MARK_USED_SECRET: ${{ secrets.MARK_USED_SECRET }}
+          CHAT_ID: ${{ github.event.client_payload.chat_id || inputs.chat_id }}
+          THREAD_ID: ${{ github.event.client_payload.thread_id || inputs.thread_id }}
+          TOPIC_KEY: ${{ github.event.client_payload.topic_key || inputs.topic_key }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -n "$WORKER_URL" ] && [ -n "$TOPIC_KEY" ]; then
+            echo "::add-mask::$TOPIC_KEY"
+            PAYLOAD=$(python3 -c 'import json,os; print(json.dumps({"topic_key": os.environ["TOPIC_KEY"], "batch_done": True}))')
+            curl -s -X POST "${WORKER_URL%/}/mark-used" \
+              -H "Content-Type: application/json" \
+              -H "Authorization: Bearer ${MARK_USED_SECRET}" \
+              --data "$PAYLOAD" || true
+            echo "Kunci render topik dibuka (batch_done)."
+          fi
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$CHAT_ID" ]; then
+            echo "Token/chat kosong, notifikasi kegagalan dilewati."
+            exit 0
+          fi
+          TEXT="❌ Stok Video iPhone gagal di GitHub Actions (status: ${JOB_STATUS}). Batch tidak selesai; cek log workflow, lalu ketik ambil lagi untuk mencoba ulang."
+          send() {
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${CHAT_ID}" \
+              --data-urlencode "text=${TEXT}" "$@"
+          }
+          if [ -n "$THREAD_ID" ] && [ "$THREAD_ID" != "general" ] && [ "$THREAD_ID" != "1" ]; then
+            RESP=$(send --data-urlencode "message_thread_id=${THREAD_ID}")
+            case "$RESP" in
+              *"message thread not found"*) send ;;
+            esac
+          else
+            send
+          fi

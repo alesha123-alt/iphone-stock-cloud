@@ -1,0 +1,37 @@
+# Konfigurasi permanen Cloudflare Worker Stok Video iPhone.
+# Di ROOT repo agar `npx wrangler deploy` dari root dan Workers
+# Builds menemukan konfigurasi yang sama.
+#
+# JANGAN tulis secret/token apa pun di file ini (repo publik).
+# Secret dipasang terpisah (dashboard Cloudflare atau wrangler):
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET (WAJIB),
+#   GITHUB_PAT, MARK_USED_SECRET
+# Lihat README.md untuk urutan setup lengkap.
+#
+# KV namespace "iphone-stock" sudah dibuat 2026-12-12 dan id-nya
+# terisi di bawah. Untuk akun baru: buat namespace baru lalu ganti id.
+
+name = "tele-iphone-stock-bridge"
+main = "worker/index.js"
+compatibility_date = "2024-12-01"
+
+[vars]
+GITHUB_OWNER = "alesha123-alt"
+GITHUB_REPO = "iphone-stock-cloud"
+# Username bot tanpa @. Opsional: bila diisi, perintah berakhiran
+# @botlain di grup diabaikan; kosongkan untuk menerima semua.
+BOT_USERNAME = ""
+# Chat ID grup yang diizinkan, dipisah koma. Kosong = semua grup
+# boleh. Chat pribadi selalu boleh; /id dikecualikan agar ID grup
+# baru bisa dilihat, lalu isi daftar ini dan deploy ulang.
+ALLOWED_CHAT_IDS = ""
+
+[[kv_namespaces]]
+binding = "STOCK_STORE"
+id = "3a46e24837e04f58abe6843a451ec7d9"
+
+# Cron tiap 5 menit (UTC): memeriksa jadwal ambil harian per topik
+# (/jadwal, jam WIB) dan mengirim pengingat hanya pada slot pertama
+# jam 05.00/12.00/19.00 WIB.
+[triggers]
+crons = ["*/5 * * * *"]
