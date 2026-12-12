@@ -525,7 +525,7 @@ function parseHook(text) {
 
 async function generateHookVariants(env, hook, savedHooks, generatedHooks = []) {
   const key = (env.GEMINI_API_KEY || "").trim();
-  if (!key) return null;
+  if (!key) return { text: null, error: "key belum terpasang" };
   const examples = savedHooks.slice(-5).filter((h) => h !== hook);
   const prompt = [
     "Kamu penulis hook video TikTok affiliate Indonesia.",
@@ -540,22 +540,36 @@ async function generateHookVariants(env, hook, savedHooks, generatedHooks = []) 
   ].join("\n");
   try {
     const response = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      `https://generativelanguage.googleapis.com/v1beta/models/${(env.GEMINI_MODEL || "gemini-2.5-flash-lite").trim()}:generateContent`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: { temperature: 0.9, maxOutputTokens: 600 },
+          safetySettings: [
+            { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+            { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_ONLY_HIGH" },
+          ],
         }),
       }
     );
     const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail = data?.error?.message || `HTTP ${response.status}`;
+      console.error("Gemini hook error:", detail);
+      return { text: null, error: detail.slice(0, 200) };
+    }
     const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
-    return text.trim() || null;
+    if (!text.trim()) {
+      const reason = data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "respons kosong";
+      console.error("Gemini hook kosong:", reason);
+      return { text: null, error: `Gemini tidak memberi hasil (${reason})` };
+    }
+    return { text: text.trim(), error: null };
   } catch (err) {
     console.error("Gemini hook error:", String(err));
-    return null;
+    return { text: null, error: String(err).slice(0, 200) };
   }
 }
 
@@ -686,7 +700,8 @@ async function handleTelegramUpdate(request, env) {
         state.hooks = [...state.hooks, hookText].slice(-200);
         await writeTopicState(env, key, state);
       }
-      const variants = await generateHookVariants(env, hookText, state.hooks, state.generated_hooks);
+      const hookResult = await generateHookVariants(env, hookText, state.hooks, state.generated_hooks);
+      const variants = hookResult.text;
       const seen = new Set(
         [hookText, ...state.hooks, ...state.generated_hooks].map((h) => h.toLowerCase().trim())
       );
@@ -708,7 +723,7 @@ async function handleTelegramUpdate(request, env) {
             "⚠️ Variasi otomatis belum aktif: secret GEMINI_API_KEY belum dipasang di Worker."
         );
       } else {
-        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). ⚠️ Variasi gagal dibuat, coba lempar lagi.`);
+        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). ⚠️ Variasi gagal dibuat: ${hookResult.error || "tidak diketahui"}`);
       }
       return ok();
     }
