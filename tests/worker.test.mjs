@@ -162,7 +162,7 @@ test("ambil cushion merk a 20: dispatch payload benar <=10 properti", async () =
     folder_url: "https://drive.google.com/drive/folders/abc",
     used_files: ["batch-13des/a.mp4"],
   }));
-  env.__store.set("meta:commands_version", "2026-12-12-v2");
+  env.__store.set("meta:commands_version", "2026-12-12-v3");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -194,7 +194,7 @@ test("queue guard: ambil kedua saat render berjalan ditolak tanpa dispatch", asy
     folder_url: "https://drive.google.com/drive/folders/abc",
     rendering_until: Date.now() + 10 * 60 * 1000,
   }));
-  env.__store.set("meta:commands_version", "2026-12-12-v2");
+  env.__store.set("meta:commands_version", "2026-12-12-v3");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -209,7 +209,7 @@ test("queue guard: ambil kedua saat render berjalan ditolak tanpa dispatch", asy
 
 test("grup di luar allowlist diabaikan kecuali /id", async () => {
   const env = mockEnv({ ALLOWED_CHAT_IDS: "-1001" });
-  env.__store.set("meta:commands_version", "2026-12-12-v2");
+  env.__store.set("meta:commands_version", "2026-12-12-v3");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();

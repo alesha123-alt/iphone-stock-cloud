@@ -151,6 +151,7 @@ function defaultTopicState() {
     stock_cache: null,
     low_stock_warned_date: null,
     hooks: [],
+    topic_mode: "all",
   };
 }
 
@@ -176,6 +177,7 @@ function parseTopicState(raw) {
     if (p.stock_cache && typeof p.stock_cache === "object") state.stock_cache = p.stock_cache;
     if (typeof p.low_stock_warned_date === "string") state.low_stock_warned_date = p.low_stock_warned_date;
     if (Array.isArray(p.hooks)) state.hooks = p.hooks.filter((x) => typeof x === "string").slice(-200);
+    if (["all", "hook", "video"].includes(p.topic_mode)) state.topic_mode = p.topic_mode;
   } catch (err) {
     console.error("Gagal parse state topik:", String(err));
   }
@@ -465,10 +467,13 @@ const USAGE_TEXT = [
   "/id — lihat ID chat dan topik ini",
   "hook: <teks> — simpan hook + buat variasi gaya serupa",
   "/hooklist — lihat hook tersimpan",
+  "/modehook — jadikan topik ini khusus hook",
+  "/modevideo — jadikan topik ini khusus video",
+  "/modesemua — topik ini bisa hook + video",
   "/help — panduan ini",
 ].join("\n");
 
-const COMMANDS_VERSION = "2026-12-12-v2";
+const COMMANDS_VERSION = "2026-12-12-v3";
 const BOT_COMMANDS = [
   { command: "start", description: "Panduan penggunaan bot" },
   { command: "folder", description: "Atur folder induk stok-video" },
@@ -481,6 +486,9 @@ const BOT_COMMANDS = [
   { command: "batal", description: "Batalkan proses yang menunggu" },
   { command: "id", description: "Lihat ID chat dan topik ini" },
   { command: "hooklist", description: "Lihat hook tersimpan" },
+  { command: "modehook", description: "Topik ini khusus hook" },
+  { command: "modevideo", description: "Topik ini khusus video" },
+  { command: "modesemua", description: "Topik ini bisa hook + video" },
   { command: "help", description: "Panduan penggunaan bot" },
 ];
 
@@ -639,6 +647,26 @@ async function handleTelegramUpdate(request, env) {
     const reply = (message) => sendTelegramMessage(env, chatId, message, threadId);
     const ok = () => new Response("OK", { status: 200 });
 
+    // --- Mode topik: khusus hook / khusus video / semua ---
+    if (command && ["modehook", "modevideo", "modesemua"].includes(command.name)) {
+      if (!env.STOCK_STORE) {
+        await reply(KV_MISSING_WARNING);
+        return ok();
+      }
+      const modeState = await readTopicState(env, chatId, threadId);
+      modeState.topic_mode =
+        command.name === "modehook" ? "hook" : command.name === "modevideo" ? "video" : "all";
+      await writeTopicState(env, key, modeState);
+      await reply(
+        modeState.topic_mode === "hook"
+          ? "🪝 Topik ini sekarang KHUSUS HOOK. Lempar hook dengan format: hook: <teks hook>. Perintah video diabaikan di sini."
+          : modeState.topic_mode === "video"
+            ? "🎬 Topik ini sekarang KHUSUS VIDEO. Perintah hook diabaikan di sini."
+            : "✅ Topik ini sekarang mode SEMUA: hook dan video bisa dipakai."
+      );
+      return ok();
+    }
+
     // --- Jalur hook: lempar hook, tersimpan + variasi gaya serupa ---
     const hookText = parseHook(text);
     if (hookText) {
@@ -647,6 +675,10 @@ async function handleTelegramUpdate(request, env) {
         return ok();
       }
       const state = await readTopicState(env, chatId, threadId);
+      if (state.topic_mode === "video") {
+        await reply("🎬 Topik ini khusus video. Lempar hook di topik hook, atau ketik /modesemua untuk membuka.");
+        return ok();
+      }
       if (!state.hooks.includes(hookText)) {
         state.hooks = [...state.hooks, hookText].slice(-200);
         await writeTopicState(env, key, state);
@@ -677,6 +709,10 @@ async function handleTelegramUpdate(request, env) {
         return ok();
       }
       const state = await readTopicState(env, chatId, threadId);
+      if (state.topic_mode === "hook") {
+        await reply("🪝 Topik ini khusus hook. Ambil video di topik video, atau ketik /modesemua untuk membuka.");
+        return ok();
+      }
       if (!state.folder_url) {
         await reply(
           "⚠️ Folder stok belum diatur di topik ini.\n" +
