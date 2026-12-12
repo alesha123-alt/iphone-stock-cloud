@@ -400,6 +400,18 @@ function formatStockCache(cache) {
   const lines = ["📦 Stok terakhir terdata:"];
   const regular = cache.regular || {};
   lines.push(`• Reguler: sisa ${regular.unused ?? "?"} dari ${regular.total ?? "?"} video`);
+  const sources = cache.sources || {};
+  if (sources.batch || sources.product) {
+    const batch = sources.batch || {};
+    const product = sources.product || {};
+    lines.push(`  - 📦 Batch: sisa ${batch.unused ?? "?"} dari ${batch.total ?? "?"}`);
+    lines.push(`  - 🛍️ Produk: sisa ${product.unused ?? "?"} dari ${product.total ?? "?"}`);
+    const folders = sources.product_folders || {};
+    for (const name of Object.keys(folders).sort()) {
+      const entry = folders[name] || {};
+      lines.push(`      ${name}: sisa ${entry.unused ?? "?"} dari ${entry.total ?? "?"}`);
+    }
+  }
   const winning = cache.winning || {};
   const labels = Object.keys(winning).sort();
   if (labels.length) {

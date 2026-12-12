@@ -208,6 +208,11 @@ def keyword_matches(keyword, folder_name, label):
 def stock_counts(items, used_files, broken_files):
     """Hitungan stok reguler + winning per label untuk /stok & cache."""
     regular = {"total": 0, "unused": 0}
+    sources = {
+        "batch": {"total": 0, "unused": 0},
+        "product": {"total": 0, "unused": 0},
+        "product_folders": {},
+    }
     winning = {}
     for item in items:
         info = classify(item["rel_id"])
@@ -221,8 +226,20 @@ def stock_counts(items, used_files, broken_files):
             regular["total"] += 1
             if available:
                 regular["unused"] += 1
+            source = regular_source(item)
+            sources[source]["total"] += 1
+            if available:
+                sources[source]["unused"] += 1
+            if source == "product":
+                name = _group_key(item)[1]
+                entry = sources["product_folders"].setdefault(
+                    name, {"total": 0, "unused": 0})
+                entry["total"] += 1
+                if available:
+                    entry["unused"] += 1
     return {
         "regular": regular,
+        "sources": sources,
         "winning": winning,
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
@@ -818,7 +835,17 @@ def wash_one(item, output_path):
 def format_stock_message(counts, used_count, broken_count):
     lines = ["📦 Stok topik ini:"]
     regular = counts["regular"]
-    lines.append(f"• Reguler (batch-*): sisa {regular['unused']} dari {regular['total']} video")
+    lines.append(f"• Reguler: sisa {regular['unused']} dari {regular['total']} video")
+    sources = counts.get("sources") or {}
+    if sources:
+        batch = sources.get("batch") or {"total": 0, "unused": 0}
+        product = sources.get("product") or {"total": 0, "unused": 0}
+        lines.append(f"  - 📦 Batch: sisa {batch['unused']} dari {batch['total']}")
+        lines.append(f"  - 🛍️ Produk: sisa {product['unused']} dari {product['total']}")
+        folders = sources.get("product_folders") or {}
+        for name in sorted(folders):
+            entry = folders[name]
+            lines.append(f"      {name}: sisa {entry['unused']} dari {entry['total']}")
     winning = counts["winning"]
     if winning:
         lines.append("• Winning:")
@@ -828,7 +855,7 @@ def format_stock_message(counts, used_count, broken_count):
     else:
         lines.append("• Winning: belum ada folder winning-*")
     lines.append(f"📦 Terpakai: {used_count} file, rusak terlewati: {broken_count} file")
-    lines.append("Ketik ambil 20 (reguler) atau ambil <kata kunci> 20 (winning).")
+    lines.append("Ketik ambil 20, ambil batch 20, ambil produk 20, atau ambil <kata kunci> 20 (winning).")
     return "\n".join(lines)
 
 
