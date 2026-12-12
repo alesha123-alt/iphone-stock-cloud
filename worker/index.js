@@ -540,7 +540,7 @@ async function generateHookVariants(env, hook, savedHooks, generatedHooks = []) 
   ].join("\n");
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${(env.GEMINI_MODEL || "gemini-2.5-flash-lite").trim()}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${(env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim()}:generateContent`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": key },
