@@ -66,6 +66,7 @@ FOLDER_URL = os.environ.get("FOLDER_URL", "").strip()
 COUNT_RAW = os.environ.get("COUNT", "0").strip()
 MODE = os.environ.get("MODE", "regular").strip().lower() or "regular"
 KEYWORD = os.environ.get("KEYWORD", "").strip()
+SOURCE = os.environ.get("SOURCE", "mixed").strip().lower() or "mixed"
 JOB = os.environ.get("JOB", "ambil").strip().lower() or "ambil"
 TOPIC_KEY = os.environ.get("TOPIC_KEY", "").strip()
 WORKER_URL = os.environ.get("WORKER_URL", "").strip()
@@ -279,7 +280,30 @@ def _round_robin(pool, used_counts=None):
     return result
 
 
-def select_stock(items, used_files, broken_files, mode, keyword, count):
+def regular_source(item):
+    """Sumber reguler: 'batch' untuk file langsung di batch-*/root,
+    'product' untuk folder produk (termasuk subfolder di dalam batch)."""
+    return "batch" if _group_key(item)[1] == "" else "product"
+
+
+def regular_sources(items, used_files, broken_files):
+    """Hitung stok reguler belum terpakai per sumber + jumlah folder produk."""
+    result = {"batch": 0, "product": 0, "product_folders": 0}
+    folders = set()
+    for item in items:
+        if classify(item["rel_id"])["lane"] != "regular":
+            continue
+        if item["rel_id"] in used_files or item["rel_id"] in broken_files:
+            continue
+        source = regular_source(item)
+        result[source] += 1
+        if source == "product":
+            folders.add(_group_key(item)[1])
+    result["product_folders"] = len(folders)
+    return result
+
+
+def select_stock(items, used_files, broken_files, mode, keyword, count, source="mixed"):
     """
     Pilih stok sesuai jalur. Mengembalikan dict:
       selected        list item terpilih (maks count; bergiliran
@@ -300,6 +324,8 @@ def select_stock(items, used_files, broken_files, mode, keyword, count):
         info = classify(item["rel_id"])
         if mode == "regular":
             if info["lane"] != "regular":
+                continue
+            if source in ("batch", "product") and regular_source(item) != source:
                 continue
         elif mode == "winning":
             if info["lane"] != "winning":
@@ -418,6 +444,35 @@ def send_telegram_message(text):
         return False
     try:
         response = telegram_post("sendMessage", telegram_payload({"text": text}))
+        return response.status_code == 200
+    except Exception as exc:
+        print(f"[telegram] sendMessage error: {type(exc).__name__}", flush=True)
+        return False
+
+
+def send_source_choice(count, sources):
+    """Tanya sumber lewat tombol inline bila ada batch DAN folder produk."""
+    text = (
+        f"📦 Di folder ini ada dua sumber stok reguler:\n"
+        f"• Batch campuran: sisa {sources['batch']} video\n"
+        f"• Folder produk: sisa {sources['product']} video "
+        f"dari {sources['product_folders']} folder produk\n\n"
+        f"Mau ambil {count} video dari mana?"
+    )
+    keyboard = {"inline_keyboard": [[
+        {"text": "📦 Dari batch", "callback_data": f"src:batch:{count}"},
+        {"text": "🛍️ Dari produk", "callback_data": f"src:product:{count}"},
+        {"text": "🔀 Campur", "callback_data": f"src:mixed:{count}"},
+    ]]}
+    if not TELEGRAM_BOT_TOKEN or not CHAT_ID:
+        print(f"[telegram] {text}", flush=True)
+        return False
+    try:
+        import json as _json
+        response = telegram_post(
+            "sendMessage",
+            telegram_payload({"text": text, "reply_markup": _json.dumps(keyboard)}),
+        )
         return response.status_code == 200
     except Exception as exc:
         print(f"[telegram] sendMessage error: {type(exc).__name__}", flush=True)
@@ -794,11 +849,15 @@ def process_duration_seconds(started_monotonic):
     return time.monotonic() - started_monotonic
 
 
-def lane_description(mode, keyword):
+def lane_description(mode, keyword, source="mixed"):
     if mode == "winning":
         return "winning"
     if mode == "keyword":
         return f'winning "{keyword}"'
+    if source == "batch":
+        return "batch"
+    if source == "product":
+        return "folder produk"
     return "reguler"
 
 
@@ -844,10 +903,22 @@ def main():
     if count < 1 or count > MAX_COUNT:
         fail_with_telegram(f"Jumlah video tidak valid: {count}. Harus 1-{MAX_COUNT}.")
 
-    selection = select_stock(items, used_files, broken_files, MODE, KEYWORD, count)
+    source = SOURCE
+    if MODE == "regular" and source == "ask":
+        sources = regular_sources(items, used_files, broken_files)
+        if sources["batch"] > 0 and sources["product"] > 0:
+            report_progress(cache=counts, batch_done=True)
+            if not send_source_choice(count, sources):
+                send_telegram_message(
+                    "📦 Ada stok batch dan folder produk. Ketik "
+                    f"ambil batch {count}, ambil produk {count}, atau ambil campur {count}."
+                )
+            return
+        source = "batch" if sources["batch"] > 0 else "product"
+    selection = select_stock(items, used_files, broken_files, MODE, KEYWORD, count, source)
     selected = selection["selected"]
     total = len(selected)
-    lane = lane_description(MODE, KEYWORD)
+    lane = lane_description(MODE, KEYWORD, source)
 
     if not selection["matched_folders"]:
         report_progress(cache=counts, batch_done=True)

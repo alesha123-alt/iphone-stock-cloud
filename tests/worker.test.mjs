@@ -6,7 +6,7 @@ const { parseAmbil, buildClientPayload, isChatAllowed } = __test;
 
 test("parseAmbil: reguler", () => {
   assert.deepEqual(parseAmbil("ambil 20"), {
-    matched: true, mode: "regular", keyword: "", count: 20, invalid: false,
+    matched: true, mode: "regular", keyword: "", count: 20, invalid: false, source: "ask",
   });
   assert.equal(parseAmbil("/ambil 50").count, 50);
   assert.equal(parseAmbil("ambil reguler 5").mode, "regular");
@@ -15,15 +15,23 @@ test("parseAmbil: reguler", () => {
 
 test("parseAmbil: winning dan kata kunci", () => {
   assert.deepEqual(parseAmbil("ambil winning 20"), {
-    matched: true, mode: "winning", keyword: "", count: 20, invalid: false,
+    matched: true, mode: "winning", keyword: "", count: 20, invalid: false, source: "mixed",
   });
   assert.deepEqual(parseAmbil("ambil cushion merk a 20"), {
-    matched: true, mode: "keyword", keyword: "cushion merk a", count: 20, invalid: false,
+    matched: true, mode: "keyword", keyword: "cushion merk a", count: 20, invalid: false, source: "mixed",
   });
   assert.equal(parseAmbil("ambil winning cushion 10").mode, "keyword");
   assert.equal(parseAmbil("ambil winning cushion 10").keyword, "cushion");
   assert.equal(parseAmbil("/ambil@botku cushion 3").keyword, "cushion");
   assert.equal(parseAmbil("ambil cushion").count, null);
+});
+
+test("parseAmbil: sumber batch/produk/campur", () => {
+  assert.equal(parseAmbil("ambil batch 20").source, "batch");
+  assert.equal(parseAmbil("ambil produk 20").source, "product");
+  assert.equal(parseAmbil("ambil campur 20").source, "mixed");
+  assert.equal(parseAmbil("ambil 20 produk").source, "product");
+  assert.equal(parseAmbil("ambil 20").source, "ask");
 });
 
 test("parseAmbil: invalid", () => {

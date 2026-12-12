@@ -97,6 +97,21 @@ def test_40_folder_produk_rotasi_antar_pengambilan():
     assert rels(third["selected"]) == [f"produk-{i:02d}/v2.mp4" for i in range(1, 21)]
 
 
+def test_sumber_batch_produk_dipisah():
+    stock = items(
+        "batch-13des/b1.mp4", "batch-13des/b2.mp4", "batch-13des/b3.mp4",
+        "batch-13des/cushion/c1.mp4", "batch-13des/tas/t1.mp4",
+        "produk-sepatu/s1.mp4",
+    )
+    sources = wv.regular_sources(stock, set(), set())
+    assert sources == {"batch": 3, "product": 3, "product_folders": 3}
+    batch = wv.select_stock(stock, set(), set(), "regular", "", 2, "batch")
+    assert rels(batch["selected"]) == ["batch-13des/b1.mp4", "batch-13des/b2.mp4"]
+    produk = wv.select_stock(stock, set(), set(), "regular", "", 3, "product")
+    assert sorted(rels(produk["selected"])) == [
+        "batch-13des/cushion/c1.mp4", "batch-13des/tas/t1.mp4", "produk-sepatu/s1.mp4"]
+
+
 def test_keyword_spesifik_dan_kekurangan_tidak_diisi_reguler():
     result = wv.select_stock(STOCK, set(), set(), "keyword", "cushion merk a", 20)
     assert rels(result["selected"]) == [

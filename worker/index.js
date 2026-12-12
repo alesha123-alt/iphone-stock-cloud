@@ -239,7 +239,7 @@ function parseAmbil(text) {
   const match = trimmed.match(/^ambil(?:\s+(.*))?$/i);
   if (!match) return { matched: false };
   const rest = (match[1] || "").trim();
-  if (!rest) return { matched: true, mode: "regular", keyword: "", count: null, invalid: false };
+  if (!rest) return { matched: true, mode: "regular", keyword: "", count: null, invalid: false, source: "ask" };
   const tokens = rest.split(/\s+/);
   let count = null;
   let invalid = false;
@@ -256,13 +256,22 @@ function parseAmbil(text) {
     }
   }
   let mode = "regular";
+  let source = "ask";
+  const sourceMap = { batch: "batch", produk: "product", product: "product", campur: "mixed" };
+  if (words.length && sourceMap[words[0]]) {
+    source = sourceMap[words[0]];
+    words.splice(0, 1);
+  } else if (words.length && sourceMap[words[words.length - 1]] && words.length > 1) {
+    source = sourceMap[words[words.length - 1]];
+    words.splice(words.length - 1, 1);
+  }
   let keywordWords = words;
   if (words.length && (words[0] === "reguler" || words[0] === "regular")) {
     mode = "regular";
     keywordWords = words.slice(1);
     if (keywordWords.length) {
       // "ambil reguler cushion 20" tidak masuk akal: reguler tanpa label.
-      return { matched: true, mode, keyword: keywordWords.join(" "), count, invalid: true };
+      return { matched: true, mode, keyword: keywordWords.join(" "), count, invalid: true, source };
     }
   } else if (words.length && words[0] === "winning") {
     keywordWords = words.slice(1);
@@ -270,12 +279,15 @@ function parseAmbil(text) {
   } else if (words.length) {
     mode = "keyword";
   }
-  return { matched: true, mode, keyword: keywordWords.join(" "), count, invalid };
+  return { matched: true, mode, keyword: keywordWords.join(" "), count, invalid, source: mode === "regular" ? source : "mixed" };
 }
 
-function describeAmbil(mode, keyword, count) {
+function describeAmbil(mode, keyword, count, source) {
   if (mode === "winning") return `${count} video winning`;
   if (mode === "keyword") return `${count} video winning "${keyword}"`;
+  if (source === "batch") return `${count} video dari batch`;
+  if (source === "product") return `${count} video dari folder produk`;
+  if (source === "mixed") return `${count} video campur batch + produk`;
   return `${count} video reguler`;
 }
 
@@ -318,10 +330,10 @@ async function dispatchToGitHub(env, clientPayload) {
 }
 
 // client_payload MAKSIMAL 10 properti tingkat atas (batas GitHub,
-// pernah HTTP 422 di bot lama). Di sini 9 properti. Daftar
+// pernah HTTP 422 di bot lama). Di sini tepat 10 properti. Daftar
 // used_files/broken_files TIDAK dikirim: Actions mengambilnya dari
 // POST /used-files agar payload tetap kecil untuk stok ribuan.
-function buildClientPayload({ chatId, threadId, key, state, count, mode, keyword, job }) {
+function buildClientPayload({ chatId, threadId, key, state, count, mode, keyword, job, source }) {
   return {
     chat_id: String(chatId),
     thread_id: threadId ? String(threadId) : "",
@@ -331,11 +343,12 @@ function buildClientPayload({ chatId, threadId, key, state, count, mode, keyword
     mode: mode || "regular",
     keyword: keyword || "",
     job: job || "ambil",
+    source: source || "mixed",
     requested_at: String(Date.now()),
   };
 }
 
-async function dispatchAmbil(env, { chatId, threadId, key, state, count, mode, keyword }) {
+async function dispatchAmbil(env, { chatId, threadId, key, state, count, mode, keyword, source }) {
   if (state.rendering_until > Date.now()) return { status: "busy" };
   const gh = githubConfig(env);
   if (!gh.owner || !gh.repo || !gh.pat) return { status: "config" };
@@ -351,7 +364,7 @@ async function dispatchAmbil(env, { chatId, threadId, key, state, count, mode, k
   await writeTopicState(env, key, state);
   const result = await dispatchToGitHub(
     env,
-    buildClientPayload({ chatId, threadId, key, state, count, mode, keyword, job: "ambil" })
+    buildClientPayload({ chatId, threadId, key, state, count, mode, keyword, job: "ambil", source })
   );
   if (!result.ok) {
     console.error(`GitHub dispatch gagal: HTTP ${result.status}`);
@@ -412,7 +425,11 @@ const USAGE_TEXT = [
   "    Folder harus dibagikan 'siapa saja yang memiliki link'.",
   "",
   "2️⃣ Ambil video (maks 50 per permintaan, tanpa batas harian):",
-  "    • ambil 20               stok reguler tertua dulu",
+  "    • ambil 20               reguler; bila ada batch + folder",
+  "                             produk, bot tanya mau dari mana",
+  "    • ambil batch 20         dari batch campuran saja",
+  "    • ambil produk 20        rotasi antar folder produk saja",
+  "    • ambil campur 20        batch + produk bergiliran",
   "    • ambil winning 20       semua stok winning",
   "    • ambil cushion merk a 20  winning cushion merk A saja",
   "    Stok winning tidak terkuras oleh 'ambil N' biasa, dan",
@@ -470,11 +487,68 @@ async function ensureBotCommands(env) {
   }
 }
 
+async function handleCallbackQuery(env, callback) {
+  const ok = () => new Response("OK", { status: 200 });
+  try {
+    const match = String(callback.data || "").match(/^src:(batch|product|mixed):(\d{1,3})$/);
+    const msg = callback.message;
+    if (!match || !msg || !msg.chat || !env.STOCK_STORE) return ok();
+    const source = match[1];
+    const count = Number.parseInt(match[2], 10);
+    const chatId = String(msg.chat.id);
+    const threadId =
+      msg.message_thread_id !== undefined && msg.message_thread_id !== null
+        ? String(msg.message_thread_id)
+        : null;
+    const key = topicKey(chatId, threadId);
+    const reply = (message) => sendTelegramMessage(env, chatId, message, threadId);
+    // Jawab callback agar tombol tidak berputar di Telegram.
+    try {
+      await fetch(
+        `https://api.telegram.org/bot${(env.TELEGRAM_BOT_TOKEN || "").trim()}/answerCallbackQuery`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callback_query_id: callback.id }),
+        }
+      );
+    } catch (err) {
+      console.error("answerCallbackQuery error:", String(err));
+    }
+    if (!isChatAllowed(env, msg.chat)) return ok();
+    if (count < 1 || count > MAX_COUNT) return ok();
+    const state = await readTopicState(env, chatId, threadId);
+    if (!state.folder_url) {
+      await reply("⚠️ Folder stok belum diatur di topik ini. Ketik /folder lalu kirim link folder induk stok-video.");
+      return ok();
+    }
+    const outcome = await dispatchAmbil(env, {
+      chatId, threadId, key, state, count, mode: "regular", keyword: "", source,
+    });
+    if (outcome.status === "busy") {
+      await reply("⏳ Batch sebelumnya masih berjalan untuk topik ini. Tunggu sampai selesai, lalu ambil lagi.");
+    } else if (outcome.status === "config") {
+      await reply("❌ Konfigurasi Worker belum lengkap (GITHUB_OWNER/GITHUB_REPO/GITHUB_PAT). Hubungi admin bot.");
+    } else if (outcome.status === "failed") {
+      await reply(`❌ Gagal memicu proses di GitHub Actions (HTTP ${outcome.httpStatus}). Coba lagi beberapa saat.`);
+    } else {
+      await reply(`⏳ Siap! Mengambil ${describeAmbil("regular", "", count, source)}...`);
+    }
+    return ok();
+  } catch (err) {
+    console.error("Callback error:", String(err));
+    return ok();
+  }
+}
+
 async function handleTelegramUpdate(request, env) {
   let chatId = null;
   let threadId = null;
   try {
     const update = await request.json();
+    if (update.callback_query) {
+      return await handleCallbackQuery(env, update.callback_query);
+    }
     const msg = update.message || update.edited_message || update.channel_post;
     if (!msg || !msg.chat) return new Response("OK", { status: 200 });
 
@@ -531,7 +605,7 @@ async function handleTelegramUpdate(request, env) {
         await writeTopicState(env, key, state);
         await env.STOCK_STORE.put(
           `pending:${key}`,
-          JSON.stringify({ mode: ambil.mode, keyword: ambil.keyword })
+          JSON.stringify({ mode: ambil.mode, keyword: ambil.keyword, source: ambil.source })
         );
         await reply(
           ambil.mode === "regular"
@@ -542,7 +616,7 @@ async function handleTelegramUpdate(request, env) {
       }
       const outcome = await dispatchAmbil(env, {
         chatId, threadId, key, state,
-        count: ambil.count, mode: ambil.mode, keyword: ambil.keyword,
+        count: ambil.count, mode: ambil.mode, keyword: ambil.keyword, source: ambil.source,
       });
       if (outcome.status === "busy") {
         await reply("⏳ Batch sebelumnya masih berjalan untuk topik ini. Tunggu sampai video selesai terkirim, lalu ambil lagi.");
@@ -556,7 +630,7 @@ async function handleTelegramUpdate(request, env) {
       } else {
         await reply(
           [
-            `⏳ Permintaan diterima! Mengambil ${describeAmbil(ambil.mode, ambil.keyword, ambil.count)}...`,
+            `⏳ Permintaan diterima! Mengambil ${describeAmbil(ambil.mode, ambil.keyword, ambil.count, ambil.source)}...`,
             `📦 Diambil hari ini: ${state.today_count} video.`,
             "📡 Video terkirim satu-satu begitu selesai dicuci; pantau pesan progres berikutnya.",
           ].join("\n")
@@ -794,6 +868,7 @@ async function handleTelegramUpdate(request, env) {
         const outcome = await dispatchAmbil(env, {
           chatId, threadId, key, state,
           count, mode: pending.mode || "regular", keyword: pending.keyword || "",
+          source: pending.source || "ask",
         });
         if (outcome.status === "busy") {
           await reply("⏳ Batch sebelumnya masih berjalan untuk topik ini. Tunggu sampai selesai, lalu ambil lagi.");
@@ -802,7 +877,7 @@ async function handleTelegramUpdate(request, env) {
         } else if (outcome.status === "failed") {
           await reply(`❌ Gagal memicu proses di GitHub Actions (HTTP ${outcome.httpStatus}). Coba lagi beberapa saat.`);
         } else {
-          await reply(`⏳ Permintaan diterima! Mengambil ${describeAmbil(pending.mode, pending.keyword, count)}...`);
+          await reply(`⏳ Permintaan diterima! Mengambil ${describeAmbil(pending.mode, pending.keyword, count, pending.source)}...`);
         }
         return ok();
       }
@@ -893,7 +968,7 @@ async function handleScheduledTasks(env) {
         } else {
           const outcome = await dispatchAmbil(env, {
             chatId, threadId, key: entry.name, state,
-            count: state.schedule_count, mode: "regular", keyword: "",
+            count: state.schedule_count, mode: "regular", keyword: "", source: "mixed",
           });
           if (outcome.status === "dispatched") {
             state.schedule_last_run_date = today;
