@@ -175,6 +175,13 @@ def test_cuci_hdr_tonemap_atau_fallback():
         print(f"zscale tersedia: {wv.zscale_available()}")
 
 
+def test_format_duration():
+    assert wv.format_duration(0) == "0 detik"
+    assert wv.format_duration(45) == "45 detik"
+    assert wv.format_duration(62) == "1 menit 2 detik"
+    assert wv.format_duration(605) == "10 menit 5 detik"
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):

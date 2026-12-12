@@ -47,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -711,6 +712,14 @@ def format_stock_message(counts, used_count, broken_count):
     return "\n".join(lines)
 
 
+def format_duration(seconds):
+    total = max(0, int(round(seconds)))
+    minutes, secs = divmod(total, 60)
+    if minutes:
+        return f"{minutes} menit {secs} detik"
+    return f"{secs} detik"
+
+
 def lane_description(mode, keyword):
     if mode == "winning":
         return "winning"
@@ -720,6 +729,7 @@ def lane_description(mode, keyword):
 
 
 def main():
+    started_at = time.monotonic()
     missing = [
         name for name, value in [
             ("TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN),
@@ -880,6 +890,7 @@ def main():
         remaining_text = f'Sisa stok winning "{KEYWORD}": {max(remaining, 0)} video.'
     lines = [
         f"✅ Selesai! {len(newly_used)} video {lane} terkirim.",
+        f"⏱️ Durasi proses: {format_duration(time.monotonic() - started_at)}.",
         f"📦 {remaining_text}",
     ]
     if shortage:
