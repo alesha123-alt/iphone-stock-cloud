@@ -149,11 +149,10 @@ def classify(rel_id):
         lowered = folder.lower()
         if lowered.startswith("winning-") or lowered.startswith("winning_") or lowered == "winning":
             return {"lane": "winning", "label": winning_label(folder), "folder": folder}
-    return {
-        "lane": "regular",
-        "label": None,
-        "folder": folders[0] if folders else "",
-    }
+    folder = folders[0] if folders else ""
+    if folder.lower() in ("batch", "produk", "product") and len(folders) > 1:
+        folder = folders[1]
+    return {"lane": "regular", "label": None, "folder": folder}
 
 
 def _folder_date_key(folder_name):
@@ -246,7 +245,14 @@ def _group_key(item):
     folders = parts[:-1]
     if not folders:
         return ("regular", "")
-    if folders[0].lower().startswith(("batch-", "batch_")):
+    top = folders[0].lower()
+    if top == "batch":
+        # Wadah batch: batch/batch-13des/... semua satu kelompok campuran.
+        return ("regular", "")
+    if top in ("produk", "product"):
+        # Wadah produk: produk/cushion/..., produk/tas/... rotasi per produk.
+        return ("regular", folders[1].lower() if len(folders) > 1 else "produk")
+    if top.startswith(("batch-", "batch_")):
         return ("regular", folders[1].lower() if len(folders) > 1 else "")
     return ("regular", folders[0].lower())
 

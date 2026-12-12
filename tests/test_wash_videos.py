@@ -112,6 +112,25 @@ def test_sumber_batch_produk_dipisah():
         "batch-13des/cushion/c1.mp4", "batch-13des/tas/t1.mp4", "produk-sepatu/s1.mp4"]
 
 
+def test_wadah_batch_dan_produk():
+    stock = items(
+        "batch/batch-13des/b1.mp4", "batch/batch-13des/b2.mp4",
+        "batch/batch-14des/b3.mp4",
+        "produk/cushion/c1.mp4", "produk/cushion/c2.mp4",
+        "produk/tas/t1.mp4", "produk/tas/t2.mp4",
+        "produk/sepatu/s1.mp4",
+    )
+    sources = wv.regular_sources(stock, set(), set())
+    assert sources == {"batch": 3, "product": 5, "product_folders": 3}
+    batch = wv.select_stock(stock, set(), set(), "regular", "", 3, "batch")
+    assert rels(batch["selected"]) == [
+        "batch/batch-13des/b1.mp4", "batch/batch-13des/b2.mp4", "batch/batch-14des/b3.mp4"]
+    produk = wv.select_stock(stock, set(), set(), "regular", "", 5, "product")
+    assert rels(produk["selected"]) == [
+        "produk/cushion/c1.mp4", "produk/sepatu/s1.mp4", "produk/tas/t1.mp4",
+        "produk/cushion/c2.mp4", "produk/tas/t2.mp4"]
+
+
 def test_keyword_spesifik_dan_kekurangan_tidak_diisi_reguler():
     result = wv.select_stock(STOCK, set(), set(), "keyword", "cushion merk a", 20)
     assert rels(result["selected"]) == [
