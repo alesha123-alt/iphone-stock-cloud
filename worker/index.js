@@ -152,6 +152,7 @@ function defaultTopicState() {
     low_stock_warned_date: null,
     hooks: [],
     topic_mode: "all",
+    generated_hooks: [],
   };
 }
 
@@ -178,6 +179,7 @@ function parseTopicState(raw) {
     if (typeof p.low_stock_warned_date === "string") state.low_stock_warned_date = p.low_stock_warned_date;
     if (Array.isArray(p.hooks)) state.hooks = p.hooks.filter((x) => typeof x === "string").slice(-200);
     if (["all", "hook", "video"].includes(p.topic_mode)) state.topic_mode = p.topic_mode;
+    if (Array.isArray(p.generated_hooks)) state.generated_hooks = p.generated_hooks.filter((x) => typeof x === "string").slice(-500);
   } catch (err) {
     console.error("Gagal parse state topik:", String(err));
   }
@@ -521,7 +523,7 @@ function parseHook(text) {
   return hook.length >= 3 && hook.length <= 300 ? hook : null;
 }
 
-async function generateHookVariants(env, hook, savedHooks) {
+async function generateHookVariants(env, hook, savedHooks, generatedHooks = []) {
   const key = (env.GEMINI_API_KEY || "").trim();
   if (!key) return null;
   const examples = savedHooks.slice(-5).filter((h) => h !== hook);
@@ -534,6 +536,7 @@ async function generateHookVariants(env, hook, savedHooks) {
     "",
     `Hook contoh: ${hook}`,
     ...(examples.length ? ["", "Hook lain yang pernah disimpan (ikuti gayanya):", ...examples.map((h) => `- ${h}`)] : []),
+    ...(generatedHooks.length ? ["", "JANGAN ulangi atau parafrase dekat hook berikut yang sudah pernah dibuat:", ...generatedHooks.slice(-50).map((h) => `- ${h}`)] : []),
   ].join("\n");
   try {
     const response = await fetch(
@@ -683,8 +686,17 @@ async function handleTelegramUpdate(request, env) {
         state.hooks = [...state.hooks, hookText].slice(-200);
         await writeTopicState(env, key, state);
       }
-      const variants = await generateHookVariants(env, hookText, state.hooks);
-      const variantList = parseHookVariants(variants);
+      const variants = await generateHookVariants(env, hookText, state.hooks, state.generated_hooks);
+      const seen = new Set(
+        [hookText, ...state.hooks, ...state.generated_hooks].map((h) => h.toLowerCase().trim())
+      );
+      const variantList = parseHookVariants(variants).filter(
+        (v) => !seen.has(v.toLowerCase().trim())
+      );
+      if (variantList.length) {
+        state.generated_hooks = [...state.generated_hooks, ...variantList].slice(-500);
+        await writeTopicState(env, key, state);
+      }
       if (variantList.length) {
         await reply(`✅ Hook tersimpan (total ${state.hooks.length}). Ini ${variantList.length} variasi gaya serupa, dikirim satu-satu biar enak disalin:`);
         for (const variant of variantList) {
