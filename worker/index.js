@@ -150,9 +150,6 @@ function defaultTopicState() {
     listing_until: 0,
     stock_cache: null,
     low_stock_warned_date: null,
-    hooks: [],
-    topic_mode: "all",
-    generated_hooks: [],
   };
 }
 
@@ -177,9 +174,6 @@ function parseTopicState(raw) {
     if (typeof p.listing_until === "number" && Number.isFinite(p.listing_until)) state.listing_until = p.listing_until;
     if (p.stock_cache && typeof p.stock_cache === "object") state.stock_cache = p.stock_cache;
     if (typeof p.low_stock_warned_date === "string") state.low_stock_warned_date = p.low_stock_warned_date;
-    if (Array.isArray(p.hooks)) state.hooks = p.hooks.filter((x) => typeof x === "string").slice(-200);
-    if (["all", "hook", "video"].includes(p.topic_mode)) state.topic_mode = p.topic_mode;
-    if (Array.isArray(p.generated_hooks)) state.generated_hooks = p.generated_hooks.filter((x) => typeof x === "string").slice(-500);
   } catch (err) {
     console.error("Gagal parse state topik:", String(err));
   }
@@ -467,15 +461,10 @@ const USAGE_TEXT = [
   "/resetstok — reset catatan terpakai topik ini",
   "/batal — batalkan proses yang menunggu input",
   "/id — lihat ID chat dan topik ini",
-  "hook: <teks> — simpan hook + buat variasi gaya serupa",
-  "/hooklist — lihat hook tersimpan",
-  "/modehook — jadikan topik ini khusus hook",
-  "/modevideo — jadikan topik ini khusus video",
-  "/modesemua — topik ini bisa hook + video",
   "/help — panduan ini",
 ].join("\n");
 
-const COMMANDS_VERSION = "2026-12-12-v3";
+const COMMANDS_VERSION = "2026-12-12-v4";
 const BOT_COMMANDS = [
   { command: "start", description: "Panduan penggunaan bot" },
   { command: "folder", description: "Atur folder induk stok-video" },
@@ -487,10 +476,6 @@ const BOT_COMMANDS = [
   { command: "resetstok", description: "Reset catatan stok terpakai" },
   { command: "batal", description: "Batalkan proses yang menunggu" },
   { command: "id", description: "Lihat ID chat dan topik ini" },
-  { command: "hooklist", description: "Lihat hook tersimpan" },
-  { command: "modehook", description: "Topik ini khusus hook" },
-  { command: "modevideo", description: "Topik ini khusus video" },
-  { command: "modesemua", description: "Topik ini bisa hook + video" },
   { command: "help", description: "Panduan penggunaan bot" },
 ];
 
@@ -513,88 +498,6 @@ async function ensureBotCommands(env) {
   } catch (err) {
     console.error("ensureBotCommands error:", String(err));
   }
-}
-
-function parseHook(text) {
-  const trimmed = (text || "").trim();
-  const match = trimmed.match(/^(?:\/hook(?:@[a-zA-Z0-9_]+)?|hook)\s*[:\-]?\s+(.+)$/is);
-  if (!match) return null;
-  const hook = match[1].trim();
-  return hook.length >= 3 && hook.length <= 300 ? hook : null;
-}
-
-async function generateHookVariants(env, hook, savedHooks, generatedHooks = []) {
-  const key = (env.GEMINI_API_KEY || "").trim();
-  if (!key) return { text: null, error: "key belum terpasang" };
-  const examples = savedHooks.slice(-5).filter((h) => h !== hook);
-  const prompt = [
-    "Kamu penulis hook video TikTok affiliate Indonesia.",
-    "Buat 10 variasi hook BARU dengan gaya bahasa, ritme, dan struktur yang mirip hook contoh,",
-    "tapi kata-katanya berbeda dan tetap natural seperti orang Indonesia bicara.",
-    "WAJIB produk, kategori, masalah, dan target pembeli yang SAMA PERSIS dengan hook contoh.",
-    "DILARANG mengganti produk atau masalahnya ke kategori lain (misal contoh soal kewanitaan, semua variasi harus soal kewanitaan).",
-    "Yang berubah hanya susunan kalimat, sapaan, dan sudut serangannya.",
-    "Setiap hook maksimal 12 kata, kuat di 3 detik pertama, tanpa emoji, tanpa tanda kutip.",
-    "Balas HANYA daftar bernomor 1-10, tanpa penjelasan.",
-    "",
-    `Hook contoh: ${hook}`,
-    ...(examples.length ? ["", "Hook lain yang pernah disimpan (ikuti gayanya):", ...examples.map((h) => `- ${h}`)] : []),
-    ...(generatedHooks.length ? ["", "JANGAN ulangi atau parafrase dekat hook berikut yang sudah pernah dibuat:", ...generatedHooks.slice(-50).map((h) => `- ${h}`)] : []),
-  ].join("\n");
-  const models = [
-    (env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim(),
-    "gemini-3.6-flash",
-    "gemini-3.8-flash",
-  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
-  let lastError = "tidak diketahui";
-  for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: prompt }] }],
-              generationConfig: { temperature: 0.9, maxOutputTokens: 600 },
-              safetySettings: [
-                { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-                { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_ONLY_HIGH" },
-              ],
-            }),
-          }
-        );
-        const data = await response.json().catch(() => null);
-        if (!response.ok) {
-          lastError = data?.error?.message || `HTTP ${response.status}`;
-          console.error("Gemini hook error:", model, lastError);
-          if (response.status === 429 || response.status === 503) {
-            await new Promise((r) => setTimeout(r, 1500));
-            continue;
-          }
-          break;
-        }
-        const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
-        if (text.trim()) return { text: text.trim(), error: null };
-        lastError = `Gemini tidak memberi hasil (${data?.candidates?.[0]?.finishReason || data?.promptFeedback?.blockReason || "respons kosong"})`;
-        break;
-      } catch (err) {
-        lastError = String(err);
-        console.error("Gemini hook error:", model, lastError);
-        await new Promise((r) => setTimeout(r, 1000));
-      }
-    }
-  }
-  return { text: null, error: lastError.slice(0, 200) };
-}
-
-function parseHookVariants(text) {
-  return String(text || "")
-    .split(/\n+/)
-    .map((line) => line.replace(/^\s*\d+[.)]\s*/, "").replace(/^["“]|["”]$/g, "").trim())
-    .filter((line) => line.length >= 3)
-    .slice(0, 10);
 }
 
 async function handleCallbackQuery(env, callback) {
@@ -680,70 +583,6 @@ async function handleTelegramUpdate(request, env) {
     const reply = (message) => sendTelegramMessage(env, chatId, message, threadId);
     const ok = () => new Response("OK", { status: 200 });
 
-    // --- Mode topik: khusus hook / khusus video / semua ---
-    if (command && ["modehook", "modevideo", "modesemua"].includes(command.name)) {
-      if (!env.STOCK_STORE) {
-        await reply(KV_MISSING_WARNING);
-        return ok();
-      }
-      const modeState = await readTopicState(env, chatId, threadId);
-      modeState.topic_mode =
-        command.name === "modehook" ? "hook" : command.name === "modevideo" ? "video" : "all";
-      await writeTopicState(env, key, modeState);
-      await reply(
-        modeState.topic_mode === "hook"
-          ? "🪝 Topik ini sekarang KHUSUS HOOK. Lempar hook dengan format: hook: <teks hook>. Perintah video diabaikan di sini."
-          : modeState.topic_mode === "video"
-            ? "🎬 Topik ini sekarang KHUSUS VIDEO. Perintah hook diabaikan di sini."
-            : "✅ Topik ini sekarang mode SEMUA: hook dan video bisa dipakai."
-      );
-      return ok();
-    }
-
-    // --- Jalur hook: lempar hook, tersimpan + variasi gaya serupa ---
-    const hookText = parseHook(text);
-    if (hookText) {
-      if (!env.STOCK_STORE) {
-        await reply(KV_MISSING_WARNING);
-        return ok();
-      }
-      const state = await readTopicState(env, chatId, threadId);
-      if (state.topic_mode === "video") {
-        await reply("🎬 Topik ini khusus video. Lempar hook di topik hook, atau ketik /modesemua untuk membuka.");
-        return ok();
-      }
-      if (!state.hooks.includes(hookText)) {
-        state.hooks = [...state.hooks, hookText].slice(-200);
-        await writeTopicState(env, key, state);
-      }
-      const hookResult = await generateHookVariants(env, hookText, state.hooks, state.generated_hooks);
-      const variants = hookResult.text;
-      const seen = new Set(
-        [hookText, ...state.hooks, ...state.generated_hooks].map((h) => h.toLowerCase().trim())
-      );
-      const variantList = parseHookVariants(variants).filter(
-        (v) => !seen.has(v.toLowerCase().trim())
-      );
-      if (variantList.length) {
-        state.generated_hooks = [...state.generated_hooks, ...variantList].slice(-500);
-        await writeTopicState(env, key, state);
-      }
-      if (variantList.length) {
-        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). Ini ${variantList.length} variasi gaya serupa, dikirim satu-satu biar enak disalin:`);
-        for (const variant of variantList) {
-          await reply(variant);
-        }
-      } else if (!(env.GEMINI_API_KEY || "").trim()) {
-        await reply(
-          `✅ Hook tersimpan (total ${state.hooks.length}).\n` +
-            "⚠️ Variasi otomatis belum aktif: secret GEMINI_API_KEY belum dipasang di Worker."
-        );
-      } else {
-        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). ⚠️ Variasi gagal dibuat: ${hookResult.error || "tidak diketahui"}`);
-      }
-      return ok();
-    }
-
     // --- Jalur ambil (teks biasa maupun /ambil) ---
     const ambil = parseAmbil(text);
     if (ambil.matched) {
@@ -752,10 +591,6 @@ async function handleTelegramUpdate(request, env) {
         return ok();
       }
       const state = await readTopicState(env, chatId, threadId);
-      if (state.topic_mode === "hook") {
-        await reply("🪝 Topik ini khusus hook. Ambil video di topik video, atau ketik /modesemua untuk membuka.");
-        return ok();
-      }
       if (!state.folder_url) {
         await reply(
           "⚠️ Folder stok belum diatur di topik ini.\n" +
@@ -821,20 +656,6 @@ async function handleTelegramUpdate(request, env) {
       const name = command.name;
       if (name === "start" || name === "help") {
         await reply(USAGE_TEXT);
-        return ok();
-      }
-      if (name === "hooklist") {
-        if (!env.STOCK_STORE) {
-          await reply(KV_MISSING_WARNING);
-          return ok();
-        }
-        const hookState = await readTopicState(env, chatId, threadId);
-        await reply(
-          hookState.hooks.length
-            ? `🪝 Hook tersimpan (${hookState.hooks.length}):\n` +
-                hookState.hooks.slice(-30).map((h, i) => `${i + 1}. ${h}`).join("\n")
-            : "🪝 Belum ada hook tersimpan. Lempar hook dengan format: hook: <teks hook>"
-        );
         return ok();
       }
       if (name === "id") {
@@ -1366,8 +1187,6 @@ export default {
 // Diekspor untuk tes unit (node --test); tidak dipakai runtime Worker.
 export const __test = {
   parseAmbil,
-  parseHook,
-  parseHookVariants,
   buildClientPayload,
   isChatAllowed,
   parseTopicState,

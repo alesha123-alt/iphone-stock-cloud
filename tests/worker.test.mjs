@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { __test } from "../worker/index.js";
 
-const { parseAmbil, parseHook, parseHookVariants, buildClientPayload, isChatAllowed } = __test;
+const { parseAmbil, buildClientPayload, isChatAllowed } = __test;
 
 test("parseAmbil: reguler", () => {
   assert.deepEqual(parseAmbil("ambil 20"), {
@@ -162,7 +162,7 @@ test("ambil cushion merk a 20: dispatch payload benar <=10 properti", async () =
     folder_url: "https://drive.google.com/drive/folders/abc",
     used_files: ["batch-13des/a.mp4"],
   }));
-  env.__store.set("meta:commands_version", "2026-12-12-v3");
+  env.__store.set("meta:commands_version", "2026-12-12-v4");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -194,7 +194,7 @@ test("queue guard: ambil kedua saat render berjalan ditolak tanpa dispatch", asy
     folder_url: "https://drive.google.com/drive/folders/abc",
     rendering_until: Date.now() + 10 * 60 * 1000,
   }));
-  env.__store.set("meta:commands_version", "2026-12-12-v3");
+  env.__store.set("meta:commands_version", "2026-12-12-v4");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -209,7 +209,7 @@ test("queue guard: ambil kedua saat render berjalan ditolak tanpa dispatch", asy
 
 test("grup di luar allowlist diabaikan kecuali /id", async () => {
   const env = mockEnv({ ALLOWED_CHAT_IDS: "-1001" });
-  env.__store.set("meta:commands_version", "2026-12-12-v3");
+  env.__store.set("meta:commands_version", "2026-12-12-v4");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -272,17 +272,4 @@ test("path tak dikenal 404, method salah 405", async () => {
   assert.equal(res404.status, 404);
   const res405 = await worker.fetch(new Request("https://worker.example/webhook"), env);
   assert.equal(res405.status, 405);
-});
-
-test("parseHook: format lempar hook", () => {
-  assert.equal(parseHook("hook: berhenti scroll, ini penting"), "berhenti scroll, ini penting");
-  assert.equal(parseHook("/hook jangan beli dulu sebelum lihat ini"), "jangan beli dulu sebelum lihat ini");
-  assert.equal(parseHook("ambil 20"), null);
-});
-
-test("parseHookVariants: satu hook per baris tanpa nomor", () => {
-  assert.deepEqual(
-    parseHookVariants("1. hook pertama\n2) hook kedua\n\n3. hook ketiga"),
-    ["hook pertama", "hook kedua", "hook ketiga"]
-  );
 });
