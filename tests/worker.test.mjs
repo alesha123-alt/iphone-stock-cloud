@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { __test } from "../worker/index.js";
 
-const { parseAmbil, parseHook, buildClientPayload, isChatAllowed } = __test;
+const { parseAmbil, parseHook, parseHookVariants, buildClientPayload, isChatAllowed } = __test;
 
 test("parseAmbil: reguler", () => {
   assert.deepEqual(parseAmbil("ambil 20"), {
@@ -278,4 +278,11 @@ test("parseHook: format lempar hook", () => {
   assert.equal(parseHook("hook: berhenti scroll, ini penting"), "berhenti scroll, ini penting");
   assert.equal(parseHook("/hook jangan beli dulu sebelum lihat ini"), "jangan beli dulu sebelum lihat ini");
   assert.equal(parseHook("ambil 20"), null);
+});
+
+test("parseHookVariants: satu hook per baris tanpa nomor", () => {
+  assert.deepEqual(
+    parseHookVariants("1. hook pertama\n2) hook kedua\n\n3. hook ketiga"),
+    ["hook pertama", "hook kedua", "hook ketiga"]
+  );
 });

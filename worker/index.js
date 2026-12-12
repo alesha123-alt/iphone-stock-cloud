@@ -548,6 +548,14 @@ async function generateHookVariants(env, hook, savedHooks) {
   }
 }
 
+function parseHookVariants(text) {
+  return String(text || "")
+    .split(/\n+/)
+    .map((line) => line.replace(/^\s*\d+[.)]\s*/, "").replace(/^["“]|["”]$/g, "").trim())
+    .filter((line) => line.length >= 3)
+    .slice(0, 10);
+}
+
 async function handleCallbackQuery(env, callback) {
   const ok = () => new Response("OK", { status: 200 });
   try {
@@ -644,8 +652,12 @@ async function handleTelegramUpdate(request, env) {
         await writeTopicState(env, key, state);
       }
       const variants = await generateHookVariants(env, hookText, state.hooks);
-      if (variants) {
-        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). Variasi gaya serupa:\n\n${variants}`);
+      const variantList = parseHookVariants(variants);
+      if (variantList.length) {
+        await reply(`✅ Hook tersimpan (total ${state.hooks.length}). Ini ${variantList.length} variasi gaya serupa, dikirim satu-satu biar enak disalin:`);
+        for (const variant of variantList) {
+          await reply(variant);
+        }
       } else if (!(env.GEMINI_API_KEY || "").trim()) {
         await reply(
           `✅ Hook tersimpan (total ${state.hooks.length}).\n` +
@@ -1276,6 +1288,7 @@ export default {
 export const __test = {
   parseAmbil,
   parseHook,
+  parseHookVariants,
   buildClientPayload,
   isChatAllowed,
   parseTopicState,
