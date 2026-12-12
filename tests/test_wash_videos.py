@@ -85,6 +85,18 @@ def test_reguler_folder_produk_di_dalam_batch():
     ]
 
 
+def test_40_folder_produk_rotasi_antar_pengambilan():
+    stock = items(*[f"produk-{i:02d}/v{j}.mp4" for i in range(1, 41) for j in (1, 2)])
+    first = wv.select_stock(stock, set(), set(), "regular", "", 20)
+    assert rels(first["selected"]) == [f"produk-{i:02d}/v1.mp4" for i in range(1, 21)]
+    used = set(rels(first["selected"]))
+    second = wv.select_stock(stock, used, set(), "regular", "", 20)
+    assert rels(second["selected"]) == [f"produk-{i:02d}/v1.mp4" for i in range(21, 41)]
+    used |= set(rels(second["selected"]))
+    third = wv.select_stock(stock, used, set(), "regular", "", 20)
+    assert rels(third["selected"]) == [f"produk-{i:02d}/v2.mp4" for i in range(1, 21)]
+
+
 def test_keyword_spesifik_dan_kekurangan_tidak_diisi_reguler():
     result = wv.select_stock(STOCK, set(), set(), "keyword", "cushion merk a", 20)
     assert rels(result["selected"]) == [

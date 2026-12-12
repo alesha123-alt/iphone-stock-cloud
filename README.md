@@ -43,7 +43,7 @@ stok-video/
 
 | Perintah | Fungsi |
 |---|---|
-| `ambil 20` | Ambil 20 stok **reguler**, bergiliran satu-satu antar folder produk (folder `produk-*` atau subfolder produk di dalam `batch-*`), tertua dulu di dalam tiap folder. Stok winning tidak terkuras. |
+| `ambil 20` | Ambil 20 stok **reguler**, bergiliran satu-satu antar folder produk (folder `produk-*` atau subfolder produk di dalam `batch-*`), folder yang paling sedikit terpakai didahulukan sehingga 40 folder produk pun terotasi merata antar pengambilan, tertua dulu di dalam tiap folder. Stok winning tidak terkuras. |
 | `ambil winning 20` | Ambil 20 stok winning (produk apa pun), bergiliran antar produk/merk. |
 | `ambil cushion merk a 20` | Ambil 20 winning yang cocok kata kunci. Kekurangan **tidak** diisi dari batch reguler. |
 | `ambil cushion 20` | Semua winning cushion, merk apa pun. |

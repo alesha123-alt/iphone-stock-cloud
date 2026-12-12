@@ -250,8 +250,16 @@ def _group_key(item):
     return ("regular", folders[0].lower())
 
 
-def _round_robin(pool):
-    """Bergiliran satu-satu antar kelompok, urutan dalam kelompok tetap."""
+def _round_robin(pool, used_counts=None):
+    """
+    Bergiliran satu-satu antar kelompok, urutan dalam kelompok tetap.
+
+    Kelompok yang paling sedikit terpakai didahulukan, supaya bila
+    jumlah folder produk melebihi jumlah yang diambil (mis. 40 folder,
+    ambil 20), pengambilan berikutnya melanjutkan folder yang belum
+    kebagian, bukan mengulang 20 folder pertama.
+    """
+    used_counts = used_counts or {}
     groups = {}
     order = []
     for item in pool:
@@ -260,6 +268,7 @@ def _round_robin(pool):
             groups[key] = []
             order.append(key)
         groups[key].append(item)
+    order.sort(key=lambda k: used_counts.get(k, 0))
     result = []
     index = 0
     while len(result) < len(pool):
@@ -285,6 +294,7 @@ def select_stock(items, used_files, broken_files, mode, keyword, count):
     labels = sorted({classify(i["rel_id"])["label"] for i in ordered
                      if classify(i["rel_id"])["lane"] == "winning"})
     pool = []
+    used_counts = {}
     matched = False
     for item in ordered:
         info = classify(item["rel_id"])
@@ -302,11 +312,15 @@ def select_stock(items, used_files, broken_files, mode, keyword, count):
         else:
             raise ValueError(f"Mode tidak dikenal: {mode}")
         matched = True
-        if item["rel_id"] in used_files or item["rel_id"] in broken_files:
+        if item["rel_id"] in used_files:
+            key = _group_key(item)
+            used_counts[key] = used_counts.get(key, 0) + 1
+            continue
+        if item["rel_id"] in broken_files:
             continue
         pool.append(item)
     return {
-        "selected": _round_robin(pool)[:count],
+        "selected": _round_robin(pool, used_counts)[:count],
         "available": len(pool),
         "matched_folders": matched,
         "labels": labels,
