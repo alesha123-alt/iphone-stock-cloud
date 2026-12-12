@@ -79,6 +79,7 @@ jobs:
           MODE: ${{ github.event.client_payload.mode || inputs.mode || 'regular' }}
           KEYWORD: ${{ github.event.client_payload.keyword || inputs.keyword }}
           JOB: ${{ github.event.client_payload.job || inputs.job || 'ambil' }}
+          REQUESTED_AT: ${{ github.event.client_payload.requested_at }}
         run: |
           # Repo publik: samarkan nilai sensitif dari log workflow.
           echo "::add-mask::$CHAT_ID"

@@ -70,6 +70,7 @@ JOB = os.environ.get("JOB", "ambil").strip().lower() or "ambil"
 TOPIC_KEY = os.environ.get("TOPIC_KEY", "").strip()
 WORKER_URL = os.environ.get("WORKER_URL", "").strip()
 MARK_USED_SECRET = os.environ.get("MARK_USED_SECRET", "").strip()
+REQUESTED_AT_RAW = os.environ.get("REQUESTED_AT", "").strip()
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 BASE_DIR = Path("workspace")
@@ -720,6 +721,21 @@ def format_duration(seconds):
     return f"{secs} detik"
 
 
+def process_duration_seconds(started_monotonic):
+    # Utamakan waktu sejak perintah diterima Worker (requested_at,
+    # epoch milidetik) agar durasi mencakup antrean/setup Actions;
+    # fallback ke umur skrip ini bila tidak tersedia.
+    try:
+        requested_at = int(REQUESTED_AT_RAW) / 1000
+    except (TypeError, ValueError):
+        requested_at = 0
+    if requested_at > 0:
+        elapsed = time.time() - requested_at
+        if 0 <= elapsed < 6 * 3600:
+            return elapsed
+    return time.monotonic() - started_monotonic
+
+
 def lane_description(mode, keyword):
     if mode == "winning":
         return "winning"
@@ -890,7 +906,7 @@ def main():
         remaining_text = f'Sisa stok winning "{KEYWORD}": {max(remaining, 0)} video.'
     lines = [
         f"✅ Selesai! {len(newly_used)} video {lane} terkirim.",
-        f"⏱️ Durasi proses: {format_duration(time.monotonic() - started_at)}.",
+        f"⏱️ Durasi proses: {format_duration(process_duration_seconds(started_at))}.",
         f"📦 {remaining_text}",
     ]
     if shortage:

@@ -318,7 +318,7 @@ async function dispatchToGitHub(env, clientPayload) {
 }
 
 // client_payload MAKSIMAL 10 properti tingkat atas (batas GitHub,
-// pernah HTTP 422 di bot lama). Di sini 8 properti. Daftar
+// pernah HTTP 422 di bot lama). Di sini 9 properti. Daftar
 // used_files/broken_files TIDAK dikirim: Actions mengambilnya dari
 // POST /used-files agar payload tetap kecil untuk stok ribuan.
 function buildClientPayload({ chatId, threadId, key, state, count, mode, keyword, job }) {
@@ -331,6 +331,7 @@ function buildClientPayload({ chatId, threadId, key, state, count, mode, keyword
     mode: mode || "regular",
     keyword: keyword || "",
     job: job || "ambil",
+    requested_at: String(Date.now()),
   };
 }
 
