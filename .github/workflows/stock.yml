@@ -54,7 +54,23 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Instal FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: |
+          # Runner biasanya sudah membawa ffmpeg; pakai itu bila ada
+          # (termasuk filter zscale untuk tone-map HDR) supaya render
+          # tidak bergantung pada apt yang kadang gagal sesaat.
+          if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -hide_banner -filters 2>/dev/null | grep -q " zscale "; then
+            echo "ffmpeg bawaan runner dipakai:"
+            ffmpeg -version | head -1
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y ffmpeg; then
+              break
+            fi
+            echo "apt gagal (percobaan $attempt), coba lagi 10 detik..."
+            sleep 10
+          done
+          ffmpeg -version | head -1
 
       - name: Siapkan Python
         uses: actions/setup-python@v5
