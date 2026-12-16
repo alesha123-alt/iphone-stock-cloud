@@ -162,7 +162,7 @@ test("ambil cushion merk a 20: dispatch payload benar <=10 properti", async () =
     folder_url: "https://drive.google.com/drive/folders/abc",
     used_files: ["batch-13des/a.mp4"],
   }));
-  env.__store.set("meta:commands_version", "2026-12-12-v4");
+  env.__store.set("meta:commands_version", "2026-12-16-v5");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -194,7 +194,7 @@ test("queue guard: ambil kedua saat render berjalan ditolak tanpa dispatch", asy
     folder_url: "https://drive.google.com/drive/folders/abc",
     rendering_until: Date.now() + 10 * 60 * 1000,
   }));
-  env.__store.set("meta:commands_version", "2026-12-12-v4");
+  env.__store.set("meta:commands_version", "2026-12-16-v5");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -209,7 +209,7 @@ test("queue guard: ambil kedua saat render berjalan ditolak tanpa dispatch", asy
 
 test("grup di luar allowlist diabaikan kecuali /id", async () => {
   const env = mockEnv({ ALLOWED_CHAT_IDS: "-1001" });
-  env.__store.set("meta:commands_version", "2026-12-12-v4");
+  env.__store.set("meta:commands_version", "2026-12-16-v5");
   await withMockFetch(
     async (url) => {
       if (url.includes("api.telegram.org")) return telegramOk();
@@ -272,4 +272,44 @@ test("path tak dikenal 404, method salah 405", async () => {
   assert.equal(res404.status, 404);
   const res405 = await worker.fetch(new Request("https://worker.example/webhook"), env);
   assert.equal(res405.status, 405);
+});
+
+test("/daftar admin grup mendaftarkan topik hook + /hook-send terkirim ke topik itu", async () => {
+  const env = mockEnv({ HOOK_SEND_SECRET: "hook-secret" });
+  env.__store.set("meta:commands_version", "2026-12-16-v5");
+  const group = { id: -100777, type: "supergroup" };
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("getChatMember")) {
+        return new Response(JSON.stringify({ ok: true, result: { status: "creator" } }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("api.telegram.org")) return telegramOk();
+      throw new Error(`url tak dikenal ${url}`);
+    },
+    async (calls) => {
+      const update = { message: {
+        chat: group, text: "/daftar inf-a", message_thread_id: 55,
+        from: { id: 12345 },
+      }};
+      const res = await worker.fetch(webhookRequest(update), env);
+      assert.equal(res.status, 200);
+      const reg = JSON.parse(env.__store.get("hook:INF-A"));
+      assert.equal(reg.chat_id, "-100777");
+      assert.equal(reg.thread_id, "55");
+
+      const sent = await worker.fetch(new Request("https://worker.example/hook-send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer hook-secret" },
+        body: JSON.stringify({ code: "INF-A", text: "hook uji" }),
+      }), env);
+      assert.equal(sent.status, 200);
+      const sendCall = calls.filter((c) => c.url.includes("sendMessage")).at(-1);
+      const payload = JSON.parse(sendCall.options.body);
+      assert.equal(payload.chat_id, "-100777");
+      assert.equal(payload.message_thread_id, 55);
+      assert.equal(payload.text, "hook uji");
+    }
+  );
 });

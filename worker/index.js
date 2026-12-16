@@ -30,6 +30,8 @@
 //   GITHUB_REPO           (var) mis. "iphone-stock-cloud"
 //   STOCK_STORE           binding KV state per chat/topik
 //   BOT_USERNAME          (var opsional) username bot tanpa @
+//   HOOK_SEND_SECRET      (secret) auth endpoint /hook-send untuk
+//                         mengirim hook ke topik terdaftar (/daftar)
 //   ALLOWED_CHAT_IDS      (var opsional) chat ID grup yang diizinkan,
 //                         dipisah koma. Kosong = semua grup boleh.
 //                         Chat pribadi selalu boleh; /id dikecualikan.
@@ -39,6 +41,7 @@
 //   POST / , /webhook webhook Telegram (secret wajib)
 //   POST /used-files  state terpakai/rusak untuk Actions (auth)
 //   POST /mark-used   sinkronisasi hasil batch dari Actions (auth)
+//   POST /hook-send   kirim hook ke topik terdaftar (auth)
 
 const MAX_COUNT = 50;
 const RENDER_LOCK_MS = 35 * 60 * 1000; // di atas timeout job 30 menit
@@ -105,6 +108,32 @@ function isChatAllowed(env, chat) {
 
 function topicKey(chatId, threadId) {
   return `topic:${chatId}:${threadId || "general"}`;
+}
+
+function normalizeHookCode(value) {
+  const code = String(value || "").trim().toUpperCase();
+  return /^[A-Z0-9][A-Z0-9_-]{1,31}$/.test(code) ? code : null;
+}
+
+async function isGroupAdmin(env, chat, userId) {
+  if (!chat || (chat.type !== "group" && chat.type !== "supergroup") || !userId) return false;
+  const ownerId = String(env.OWNER_TELEGRAM_ID || "").trim();
+  if (ownerId && String(userId) === ownerId) return true;
+  const token = (env.TELEGRAM_BOT_TOKEN || "").trim();
+  if (!token) return false;
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getChatMember`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chat.id, user_id: userId }),
+    });
+    const data = await res.json().catch(() => null);
+    const status = data && data.ok && data.result ? data.result.status : "";
+    return status === "creator" || status === "administrator";
+  } catch (err) {
+    console.error("getChatMember error:", String(err));
+    return false;
+  }
 }
 
 function extractDriveLinks(text) {
@@ -510,11 +539,13 @@ const USAGE_TEXT = [
   "/reminder — pengingat pagi & stok menipis on/off",
   "/resetstok — reset catatan terpakai topik ini",
   "/batal — batalkan proses yang menunggu input",
+  "/daftar INF-A — daftarkan topik ini untuk hook akun INF-A (admin grup)",
+  "/hookstatus — lihat kode hook yang terdaftar di topik ini",
   "/id — lihat ID chat dan topik ini",
   "/help — panduan ini",
 ].join("\n");
 
-const COMMANDS_VERSION = "2026-12-12-v4";
+const COMMANDS_VERSION = "2026-12-16-v5";
 const BOT_COMMANDS = [
   { command: "start", description: "Panduan penggunaan bot" },
   { command: "folder", description: "Atur folder induk stok-video" },
@@ -525,6 +556,8 @@ const BOT_COMMANDS = [
   { command: "reminder", description: "Pengingat pagi & stok menipis on/off" },
   { command: "resetstok", description: "Reset catatan stok terpakai" },
   { command: "batal", description: "Batalkan proses yang menunggu" },
+  { command: "daftar", description: "Daftarkan topik ini untuk hook, mis. /daftar INF-A" },
+  { command: "hookstatus", description: "Lihat kode hook terdaftar di topik ini" },
   { command: "id", description: "Lihat ID chat dan topik ini" },
   { command: "help", description: "Panduan penggunaan bot" },
 ];
@@ -626,7 +659,10 @@ async function handleTelegramUpdate(request, env) {
     const text = msg.text || "";
     const command = parseCommand(text, env);
     if (command && command.forOtherBot) return new Response("OK", { status: 200 });
-    if (!(command && command.name === "id") && !isChatAllowed(env, msg.chat)) {
+    if (
+      !(command && ["id", "daftar", "hookstatus"].includes(command.name)) &&
+      !isChatAllowed(env, msg.chat)
+    ) {
       return new Response("OK", { status: 200 });
     }
 
@@ -723,6 +759,55 @@ async function handleTelegramUpdate(request, env) {
       }
       if (!env.STOCK_STORE) {
         await reply(KV_MISSING_WARNING);
+        return ok();
+      }
+      if (name === "daftar") {
+        const code = normalizeHookCode(command.rest);
+        if (!code) {
+          await reply("⚠️ Format: /daftar INF-A\nKode hanya huruf, angka, strip, dan garis bawah.");
+          return ok();
+        }
+        if (!threadId) {
+          await reply("⚠️ Perintah /daftar harus dikirim di dalam topik akun, bukan topik General.");
+          return ok();
+        }
+        if (!(await isGroupAdmin(env, msg.chat, msg.from && msg.from.id))) {
+          await reply("⛔ Hanya admin grup yang bisa mendaftarkan topik hook.");
+          return ok();
+        }
+        const registration = {
+          code,
+          chat_id: chatId,
+          thread_id: threadId,
+          registered_by: msg.from && msg.from.id ? String(msg.from.id) : null,
+          registered_at: new Date().toISOString(),
+        };
+        await env.STOCK_STORE.put(`hook:${code}`, JSON.stringify(registration));
+        await env.STOCK_STORE.put(
+          `hook-topic:${chatId}:${threadId}`,
+          JSON.stringify(registration)
+        );
+        await reply(
+          [
+            `✅ Topik ini terdaftar untuk hook ${code}.`,
+            `Chat ID: ${chatId}`,
+            `Thread/Topik ID: ${threadId}`,
+            "Hook berikutnya untuk kode ini akan masuk ke topik ini.",
+          ].join("\n")
+        );
+        return ok();
+      }
+      if (name === "hookstatus") {
+        const raw = threadId
+          ? await env.STOCK_STORE.get(`hook-topic:${chatId}:${threadId}`)
+          : null;
+        let registration = null;
+        try { registration = raw ? JSON.parse(raw) : null; } catch (err) {}
+        await reply(
+          registration && registration.code
+            ? `✅ Topik ini terdaftar untuk hook ${registration.code}.\nThread/Topik ID: ${threadId}`
+            : "ℹ️ Topik ini belum terdaftar untuk hook. Admin grup ketik /daftar INF-A di topik ini."
+        );
         return ok();
       }
       const state = await readTopicState(env, chatId, threadId);
@@ -1173,6 +1258,38 @@ async function handleMarkUsed(request, env) {
   });
 }
 
+async function handleHookSend(request, env) {
+  if (!env.STOCK_STORE) return jsonResponse({ ok: false, error: "STOCK_STORE belum terpasang" }, 503);
+  if (!env.HOOK_SEND_SECRET) {
+    return jsonResponse({ ok: false, error: "HOOK_SEND_SECRET belum dipasang di Worker" }, 503);
+  }
+  const authHeader = request.headers.get("Authorization") || "";
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const provided = bearer || request.headers.get("X-Hook-Send-Secret") || "";
+  if (!timingSafeEqual(provided, env.HOOK_SEND_SECRET)) {
+    return jsonResponse({ ok: false, error: "secret tidak valid" }, 401);
+  }
+  const body = await readJsonBody(request);
+  const code = normalizeHookCode(body && body.code);
+  const text = body && typeof body.text === "string" ? body.text.trim() : "";
+  if (!code || !text || text.length > 3900) {
+    return jsonResponse({ ok: false, error: "code/text tidak valid" }, 400);
+  }
+  const raw = await env.STOCK_STORE.get(`hook:${code}`);
+  let registration = null;
+  try { registration = raw ? JSON.parse(raw) : null; } catch (err) {}
+  if (!registration || !registration.chat_id || !registration.thread_id) {
+    return jsonResponse({ ok: false, error: `kode ${code} belum terdaftar` }, 404);
+  }
+  const sent = await sendTelegramMessage(
+    env, registration.chat_id, text, registration.thread_id
+  );
+  if (!sent || !sent.ok) {
+    return jsonResponse({ ok: false, error: "gagal mengirim ke Telegram" }, 502);
+  }
+  return jsonResponse({ ok: true, code, message_id: sent.result && sent.result.message_id });
+}
+
 export default {
   async scheduled(event, env, ctx) {
     try {
@@ -1197,8 +1314,9 @@ export default {
       );
     }
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
-    if (pathname === "/used-files" || pathname === "/mark-used") {
+    if (pathname === "/used-files" || pathname === "/mark-used" || pathname === "/hook-send") {
       try {
+        if (pathname === "/hook-send") return await handleHookSend(request, env);
         return pathname === "/used-files"
           ? await handleUsedFiles(request, env)
           : await handleMarkUsed(request, env);
@@ -1242,5 +1360,6 @@ export const __test = {
   defaultTopicState,
   formatStockCache,
   lowStockLines,
+  normalizeHookCode,
   MAX_COUNT,
 };
