@@ -49,7 +49,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -83,6 +83,12 @@ PARALLEL_WORKERS = 3
 TARGET_WIDTH = 1080
 TARGET_HEIGHT = 1920
 TARGET_FPS = 30
+# Kode akun stok iPhone (Hook goyang) untuk aplikasi Worker di HP:
+# nama file hasil cuci diawali kode ini dan dikirim sebagai dokumen
+# agar nama persisnya bertahan saat diunduh dari Telegram, lalu
+# Worker mengelompokkannya jadi antrean akun tersebut. Kode ini
+# sengaja bukan urutan ABC (itu khusus akun utama+outro).
+FILE_CODE = "GOYANG"
 # Kualitas tinggi dulu (CRF 19 preset veryfast); tangga turun hanya
 # bila hasil melewati batas kirim Telegram 50 MB.
 QUALITY_LADDER = [
@@ -376,6 +382,11 @@ def select_stock(items, used_files, broken_files, mode, keyword, count, source="
     }
 
 
+def output_filename(index, batch_stamp):
+    """Nama file hasil cuci berkode Worker: GOYANG_YYYYMMDD_HHMMSS_NN.mp4."""
+    return f"{FILE_CODE}_{batch_stamp}_{index:02d}.mp4"
+
+
 def caption_for(item, index, total):
     """Caption Telegram: label winning bila ada + nomor urut."""
     info = classify(item["rel_id"])
@@ -420,7 +431,10 @@ def telegram_post(method, data, timeout=30, files=None):
         retry_data = {k: v for k, v in data.items() if k != "message_thread_id"}
         if files:
             for fh in files.values():
-                fh.seek(0)
+                # files bisa berupa file object atau tuple
+                # (nama, file object, mime) untuk sendDocument.
+                handle = fh[1] if isinstance(fh, tuple) else fh
+                handle.seek(0)
         response = requests.post(url, data=retry_data, files=files, timeout=timeout)
     return response
 
@@ -503,19 +517,23 @@ def send_source_choice(count, sources):
 
 
 def send_telegram_video(video_path, caption, duration=None):
-    data = telegram_payload(
-        {"width": TARGET_WIDTH, "height": TARGET_HEIGHT, "supports_streaming": "true"}
-    )
-    if duration is not None:
-        data["duration"] = int(round(duration))
+    """Kirim hasil cuci sebagai dokumen berkode Worker.
+
+    Telegram Android mengganti nama unduhan sendVideo menjadi
+    VID_tanggal_jam.mp4, sedangkan dokumen mempertahankan nama file
+    persis (GOYANG_...), dan nama berkode itulah yang dipakai
+    aplikasi Worker di HP untuk antrean akun stok iPhone.
+    """
+    data = telegram_payload({})
     if caption:
         data["caption"] = caption[:1024]
     with open(video_path, "rb") as video_file:
         response = telegram_post(
-            "sendVideo", data, timeout=600, files={"video": video_file}
+            "sendDocument", data, timeout=600,
+            files={"document": (Path(video_path).name, video_file, "video/mp4")},
         )
     if response.status_code != 200:
-        raise RuntimeError(f"sendVideo gagal HTTP {response.status_code}")
+        raise RuntimeError(f"sendDocument gagal HTTP {response.status_code}")
 
 
 # ---------------------------------------------------------------------------
@@ -1009,10 +1027,13 @@ def main():
     newly_broken = []
     failures = []
     sync_failed = False
+    batch_stamp = datetime.now(timezone(timedelta(hours=7))).strftime(
+        "%Y%m%d_%H%M%S"
+    )
     with ThreadPoolExecutor(max_workers=PARALLEL_WORKERS) as pool:
         futures = []
         for idx, item in enumerate(selected, start=1):
-            output_path = OUTPUT_DIR / f"video-{idx:03d}.mp4"
+            output_path = OUTPUT_DIR / output_filename(idx, batch_stamp)
             futures.append((idx, item, output_path, pool.submit(wash_one, item, output_path)))
         for idx, item, output_path, future in futures:
             try:

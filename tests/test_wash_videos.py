@@ -247,6 +247,13 @@ def test_cuci_hdr_tonemap_atau_fallback():
         print(f"zscale tersedia: {wv.zscale_available()}")
 
 
+def test_output_filename_goyang():
+    assert wv.output_filename(1, "20261218_180000") == "GOYANG_20261218_180000_01.mp4"
+    assert wv.output_filename(20, "20261218_180000") == "GOYANG_20261218_180000_20.mp4"
+    # Awalan kode inilah yang dicocokkan Worker (GOYANG_...).
+    assert wv.output_filename(3, "20261218_180000").startswith(wv.FILE_CODE + "_")
+
+
 def test_format_duration():
     assert wv.format_duration(0) == "0 detik"
     assert wv.format_duration(45) == "45 detik"
