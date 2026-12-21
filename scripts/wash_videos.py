@@ -18,7 +18,7 @@ Alur (dipicu repository_dispatch stock_batch dari Worker):
        stok (stock_cache), dan batch_done ke Worker
 
 Cuci video: H.264 MP4 1080x1920, 30fps CFR, yuv420p, metadata
-dibuang total, TANPA trek audio, tanpa outro, durasi utuh. Rotasi
+dibuang total, diganti trek audio senyap, tanpa outro, durasi utuh. Rotasi
 iPhone diterapkan ffmpeg (autorotate bawaan tidak dimatikan).
 HDR/Dolby Vision (color_transfer smpte2084/arib-std-b67) di-tone-map
 ke SDR bt709. Sumber bukan 9:16 di-scale + center crop penuh.
@@ -862,9 +862,17 @@ def wash_one(item, output_path):
         command = [
             "ffmpeg", "-y",
             "-i", str(item["local_path"]),
+            # Trek audio senyap: video tanpa trek audio sebagian
+            # diubah Telegram jadi animasi GIF dan nama berkode
+            # hilang (terbukti 2026-12-21, label MIME tidak menolong).
+            # Suara asli tetap dibuang, yang ditambah hanya senyap.
+            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
             "-vf", video_filter,
             "-map", "0:v:0",
-            "-an",
+            "-map", "1:a:0",
+            "-c:a", "aac",
+            "-b:a", "32k",
+            "-shortest",
             "-map_metadata", "-1",
             "-map_chapters", "-1",
             "-c:v", "libx264",
