@@ -18,7 +18,7 @@ Alur (dipicu repository_dispatch stock_batch dari Worker):
        stok (stock_cache), dan batch_done ke Worker
 
 Cuci video: H.264 MP4 1080x1920, 30fps CFR, yuv420p, metadata
-dibuang total, diganti trek audio senyap, tanpa outro, durasi utuh. Rotasi
+dibuang total, TANPA trek audio, tanpa outro, durasi utuh. Rotasi
 iPhone diterapkan ffmpeg (autorotate bawaan tidak dimatikan).
 HDR/Dolby Vision (color_transfer smpte2084/arib-std-b67) di-tone-map
 ke SDR bt709. Sumber bukan 9:16 di-scale + center crop penuh.
@@ -561,27 +561,26 @@ def send_source_choice(count, sources):
 
 
 def send_telegram_video(video_path, caption, duration=None):
-    """Kirim hasil cuci sebagai dokumen berkode Worker.
+    """Kirim hasil cuci sebagai video biasa (format awal sebelum GOYANG).
 
-    Telegram Android mengganti nama unduhan sendVideo menjadi
-    VID_tanggal_jam.mp4, sedangkan dokumen mempertahankan nama file
-    persis (GOYANG_...), dan nama berkode itulah yang dipakai
-    aplikasi Worker di HP untuk antrean akun stok iPhone.
-
-    MIME sengaja application/octet-stream, bukan video/mp4: video
-    pendek tanpa audio ber-MIME video/mp4 diperlakukan Telegram
-    sebagai animasi GIF dan namanya hilang (terbukti 2026-12-21).
+    Dokumen berkode GOYANG dicoba 2026-12-18..21, tetapi sebagian
+    video diubah Telegram jadi animasi GIF dan nama kodenya hilang,
+    label MIME dan trek audio senyap tidak menolong. Keputusan
+    pengguna 2026-12-21: kembali ke video biasa seperti awal.
     """
-    data = telegram_payload({})
+    data = telegram_payload(
+        {"width": TARGET_WIDTH, "height": TARGET_HEIGHT, "supports_streaming": "true"}
+    )
+    if duration is not None:
+        data["duration"] = int(round(duration))
     if caption:
         data["caption"] = caption[:1024]
     with open(video_path, "rb") as video_file:
         response = telegram_post(
-            "sendDocument", data, timeout=600,
-            files={"document": (Path(video_path).name, video_file, "application/octet-stream")},
+            "sendVideo", data, timeout=600, files={"video": video_file}
         )
     if response.status_code != 200:
-        raise RuntimeError(f"sendDocument gagal HTTP {response.status_code}")
+        raise RuntimeError(f"sendVideo gagal HTTP {response.status_code}")
 
 
 # ---------------------------------------------------------------------------
@@ -862,17 +861,9 @@ def wash_one(item, output_path):
         command = [
             "ffmpeg", "-y",
             "-i", str(item["local_path"]),
-            # Trek audio senyap: video tanpa trek audio sebagian
-            # diubah Telegram jadi animasi GIF dan nama berkode
-            # hilang (terbukti 2026-12-21, label MIME tidak menolong).
-            # Suara asli tetap dibuang, yang ditambah hanya senyap.
-            "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
             "-vf", video_filter,
             "-map", "0:v:0",
-            "-map", "1:a:0",
-            "-c:a", "aac",
-            "-b:a", "32k",
-            "-shortest",
+            "-an",
             "-map_metadata", "-1",
             "-map_chapters", "-1",
             "-c:v", "libx264",
@@ -1044,7 +1035,7 @@ def main():
         if not sent:
             fail_with_telegram("Semua kirim ulang gagal diproses/dikirim. Cek log workflow untuk detailnya.")
             return
-        final_text = f"✅ Kirim ulang selesai: {sent} video terkirim sebagai dokumen berkode {FILE_CODE}."
+        final_text = f"✅ Kirim ulang selesai: {sent} video terkirim."
         if not edit_status(final_text):
             send_telegram_message(final_text)
         return

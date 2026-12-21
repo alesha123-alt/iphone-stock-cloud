@@ -10,7 +10,7 @@ Telegram ──webhook──▶ Cloudflare Worker ──repository_dispatch─�
                           │                                           ├─ listing folder Drive (gdown)
 Google Drive stok-video ──┘                                           ├─ unduh hanya video terpilih
                                                                       ├─ ffmpeg: cuci 1080×1920 30fps,
-                                                                      │  metadata dibuang, audio senyap
+                                                                      │  metadata dibuang, tanpa audio
                                                                       └─ sendVideo ke Telegram
 ```
 
@@ -66,7 +66,7 @@ diproses.
 ### Proses cuci
 
 Re-encode H.264 MP4 1080×1920, 30fps CFR, yuv420p, metadata
-dibuang total, diganti **trek audio senyap** (agar Telegram tidak mengubahnya jadi GIF), tanpa outro, durasi utuh.
+dibuang total, **tanpa trek audio**, tanpa outro, durasi utuh.
 Rotasi iPhone diterapkan sebelum metadata dibuang. Video
 HDR/Dolby Vision di-tone-map ke SDR bt709. Sumber bukan 9:16
 di-scale + center crop penuh (tanpa bar hitam). Kualitas CRF 19
