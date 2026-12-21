@@ -523,6 +523,10 @@ def send_telegram_video(video_path, caption, duration=None):
     VID_tanggal_jam.mp4, sedangkan dokumen mempertahankan nama file
     persis (GOYANG_...), dan nama berkode itulah yang dipakai
     aplikasi Worker di HP untuk antrean akun stok iPhone.
+
+    MIME sengaja application/octet-stream, bukan video/mp4: video
+    pendek tanpa audio ber-MIME video/mp4 diperlakukan Telegram
+    sebagai animasi GIF dan namanya hilang (terbukti 2026-12-21).
     """
     data = telegram_payload({})
     if caption:
@@ -530,7 +534,7 @@ def send_telegram_video(video_path, caption, duration=None):
     with open(video_path, "rb") as video_file:
         response = telegram_post(
             "sendDocument", data, timeout=600,
-            files={"document": (Path(video_path).name, video_file, "video/mp4")},
+            files={"document": (Path(video_path).name, video_file, "application/octet-stream")},
         )
     if response.status_code != 200:
         raise RuntimeError(f"sendDocument gagal HTTP {response.status_code}")
