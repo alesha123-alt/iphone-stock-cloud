@@ -34,7 +34,7 @@ Environment variables:
   COUNT              jumlah video 1..50 (job ambil)
   MODE               regular | winning | keyword
   KEYWORD            kata kunci untuk mode keyword
-  JOB                ambil | stok
+  JOB                ambil | stok | kirim_ulang
   TOPIC_KEY          key KV topik untuk sinkronisasi state
   WORKER_URL         URL Worker (secret GitHub Actions)
   MARK_USED_SECRET   secret auth ke Worker (secret GitHub Actions)
@@ -395,6 +395,50 @@ def caption_for(item, index, total):
     return f"{index}/{total}"
 
 
+def parse_resend_spec(spec):
+    """Spesifikasi kirim ulang dari Worker: "3,5/10".
+
+    Mengembalikan (indices, total): nomor 1-based dalam batch
+    terakhir dan total batch itu. ValueError bila tidak valid.
+    """
+    match = re.fullmatch(r"([0-9]+(?:,[0-9]+)*)/(\d{1,3})", (spec or "").strip())
+    if not match:
+        raise ValueError(f"spesifikasi kirim ulang tidak valid: {spec!r}")
+    indices = sorted({int(x) for x in match.group(1).split(",")})
+    total = int(match.group(2))
+    if total < 1 or total > MAX_COUNT or any(i < 1 or i > total for i in indices):
+        raise ValueError(f"nomor kirim ulang di luar batch: {spec!r}")
+    return indices, total
+
+
+def pick_resend_items(items, used_ordered, indices, total, last_batch=None):
+    """Pilih item nomor tertentu dari batch terakhir.
+
+    used_ordered adalah used_files sesuai urutan kirim (Worker
+    menambahkannya per video terkirim), jadi total entri terakhir
+    adalah batch terakhir nomor 1..total — selama belum ada ambil
+    lain sesudah batch itu. Mengembalikan [(nomor, item), ...];
+    item None bila file sumber sudah tidak ada di folder Drive.
+    """
+    by_rel_id = {item["rel_id"]: item for item in items}
+    # Peta nomor batch terakhir (batch sesudah fitur ini) paling
+    # tepat: nomor caption tetap cocok walau ada video gagal.
+    mapped = {
+        e["idx"]: e["rel_id"]
+        for e in (last_batch or [])
+        if isinstance(e, dict) and e.get("total") == total
+        and isinstance(e.get("idx"), int) and isinstance(e.get("rel_id"), str)
+    }
+    if all(idx in mapped for idx in indices):
+        return [(idx, by_rel_id.get(mapped[idx])) for idx in indices]
+    # Cadangan batch lama sebelum peta tercatat: total entri
+    # terpakai terakhir adalah batch itu nomor 1..total.
+    if len(used_ordered) < total:
+        raise ValueError("catatan file terpakai lebih sedikit dari total batch")
+    batch = used_ordered[-total:]
+    return [(idx, by_rel_id.get(batch[idx - 1])) for idx in indices]
+
+
 # ---------------------------------------------------------------------------
 # Telegram
 # ---------------------------------------------------------------------------
@@ -572,7 +616,7 @@ def fetch_state():
     gagal, batch dibatalkan agar tidak ada stok terambil dua kali.
     """
     if not WORKER_URL or not TOPIC_KEY:
-        return set(), set()
+        return set(), set(), [], []
     headers = {"Content-Type": "application/json"}
     if MARK_USED_SECRET:
         headers["Authorization"] = f"Bearer {MARK_USED_SECRET}"
@@ -596,12 +640,14 @@ def fetch_state():
             "Batch dibatalkan agar tidak ada video terambil dua kali; "
             "cek secret MARK_USED_SECRET di Worker dan GitHub Actions."
         )
-    used = {str(x) for x in data["used_files"]}
+    used_ordered = [str(x) for x in data["used_files"]]
+    used = set(used_ordered)
     broken = {str(x) for x in data.get("broken_files") or []}
-    return used, broken
+    last_batch = data.get("last_batch") if isinstance(data.get("last_batch"), list) else []
+    return used, broken, used_ordered, last_batch
 
 
-def report_progress(used=None, broken=None, cache=None, batch_done=False):
+def report_progress(used=None, broken=None, cache=None, batch_done=False, last_batch=None):
     payload = {"topic_key": TOPIC_KEY}
     if used:
         payload["used_files"] = list(used)
@@ -609,6 +655,8 @@ def report_progress(used=None, broken=None, cache=None, batch_done=False):
         payload["broken_files"] = list(broken)
     if cache is not None:
         payload["stock_cache"] = cache
+    if last_batch is not None:
+        payload["last_batch"] = last_batch
     if batch_done:
         payload["batch_done"] = True
     if len(payload) == 1:
@@ -937,7 +985,7 @@ def main():
     if MODE not in ("regular", "winning", "keyword"):
         fail_with_telegram(f"Mode ambil tidak dikenal: {MODE}.")
 
-    used_files, broken_files = fetch_state()
+    used_files, broken_files, used_ordered, last_batch = fetch_state()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     send_status("📥 Memeriksa stok di folder Drive...")
     items = list_drive_videos(FOLDER_URL, STOCK_DIR)
@@ -948,6 +996,49 @@ def main():
         message = format_stock_message(counts, len(used_files), len(broken_files))
         if not edit_status(message):
             send_telegram_message(message)
+        return
+
+    if JOB == "kirim_ulang":
+        # Kirim ulang nomor tertentu dari batch terakhir (mis. yang
+        # berubah jadi GIF). File sudah tercatat terpakai, jadi
+        # tidak ditandai ulang dan stok tidak berkurang lagi.
+        try:
+            indices, total = parse_resend_spec(KEYWORD)
+            picked = pick_resend_items(items, used_ordered, indices, total, last_batch)
+        except ValueError as exc:
+            fail_with_telegram(f"Kirim ulang dibatalkan: {exc}.")
+            return
+        missing = [idx for idx, item in picked if item is None]
+        if missing:
+            fail_with_telegram(
+                "Kirim ulang dibatalkan: file sumber nomor "
+                + ", ".join(map(str, missing))
+                + " sudah tidak ada di folder Drive."
+            )
+            return
+        batch_stamp = datetime.now(timezone(timedelta(hours=7))).strftime(
+            "%Y%m%d_%H%M%S"
+        )
+        sent = 0
+        for idx, item in picked:
+            output_path = OUTPUT_DIR / output_filename(idx, batch_stamp)
+            try:
+                info = wash_one(item, output_path)
+                send_telegram_video(
+                    output_path,
+                    caption=f"kirim ulang {idx}/{total}",
+                    duration=info["duration"],
+                )
+                sent += 1
+            except Exception as exc:
+                print(f"[kirim-ulang] Nomor {idx}/{total} gagal: {type(exc).__name__}", flush=True)
+        report_progress(batch_done=True)
+        if not sent:
+            fail_with_telegram("Semua kirim ulang gagal diproses/dikirim. Cek log workflow untuk detailnya.")
+            return
+        final_text = f"✅ Kirim ulang selesai: {sent} video terkirim sebagai dokumen berkode {FILE_CODE}."
+        if not edit_status(final_text):
+            send_telegram_message(final_text)
         return
 
     try:
@@ -1028,6 +1119,7 @@ def main():
     # Future diiterasi sesuai urutan pilihan, jadi urutan kirim
     # terjaga sementara render berikutnya berjalan di latar.
     newly_used = []
+    sent_entries = []
     newly_broken = []
     failures = []
     sync_failed = False
@@ -1066,6 +1158,7 @@ def main():
                 print(f"[batch] Kirim video {idx}/{total} gagal: {type(exc).__name__}", flush=True)
                 continue
             newly_used.append(item["rel_id"])
+            sent_entries.append({"idx": idx, "rel_id": item["rel_id"], "total": total})
             if report_progress(used=[item["rel_id"]]) == "failed":
                 sync_failed = True
             edit_status(f"✅ Terkirim {len(newly_used)}/{total} video ({lane})...")
@@ -1074,7 +1167,7 @@ def main():
     final_counts = stock_counts(
         items, used_files | set(newly_used), broken_files | set(newly_broken)
     )
-    report_progress(cache=final_counts, batch_done=True)
+    report_progress(cache=final_counts, batch_done=True, last_batch=sent_entries)
 
     if not newly_used:
         fail_with_telegram(

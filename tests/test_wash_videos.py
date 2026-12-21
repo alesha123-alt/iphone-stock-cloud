@@ -261,6 +261,44 @@ def test_format_duration():
     assert wv.format_duration(605) == "10 menit 5 detik"
 
 
+def test_parse_resend_spec():
+    assert wv.parse_resend_spec("3/10") == ([3], 10)
+    assert wv.parse_resend_spec("5,3,3/10") == ([3, 5], 10)
+    for bad in ("", "3", "0/10", "11/10", "3/0", "3/51", "a/10"):
+        try:
+            wv.parse_resend_spec(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(bad)
+
+
+def test_pick_resend_items_last_batch_tail():
+    items = [{"rel_id": f"batch/batch-2026-12-21/v{i}.mp4"} for i in range(1, 16)]
+    used_ordered = [f"batch/batch-2026-12-20/lama{i}.mp4" for i in range(5)] + [
+        item["rel_id"] for item in items[:10]
+    ]
+    picked = wv.pick_resend_items(items, used_ordered, [3, 10], 10)
+    assert [idx for idx, _ in picked] == [3, 10]
+    assert picked[0][1]["rel_id"].endswith("/v3.mp4")
+    assert picked[1][1]["rel_id"].endswith("/v10.mp4")
+    # File sumber hilang dari Drive -> item None, bukan video lain.
+    picked = wv.pick_resend_items(items[5:], used_ordered, [3], 10)
+    assert picked == [(3, None)]
+
+
+def test_pick_resend_items_last_batch_map_skips_failures():
+    items = [{"rel_id": f"batch/b/v{i}.mp4"} for i in range(1, 11)]
+    # Nomor 2 gagal cuci: tidak terkirim, tidak ada di peta/used.
+    last_batch = [
+        {"idx": i, "rel_id": f"batch/b/v{i}.mp4", "total": 10}
+        for i in (1, 3, 4, 5, 6, 7, 8, 9, 10)
+    ]
+    used_ordered = [e["rel_id"] for e in last_batch]
+    picked = wv.pick_resend_items(items, used_ordered, [3], 10, last_batch)
+    assert picked[0][1]["rel_id"] == "batch/b/v3.mp4"
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
@@ -272,3 +310,5 @@ if __name__ == "__main__":
                 failures += 1
                 print(f"FAIL {name}: {exc}")
     sys.exit(1 if failures else 0)
+
+

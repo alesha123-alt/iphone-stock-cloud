@@ -177,6 +177,8 @@ function defaultTopicState() {
     schedule_last_run_date: null,
     rendering_until: 0,
     listing_until: 0,
+    last_batch_count: 0,
+    last_batch: [],
     stock_cache: null,
     low_stock_warned_date: null,
   };
@@ -203,6 +205,10 @@ function parseTopicState(raw) {
     if (typeof p.listing_until === "number" && Number.isFinite(p.listing_until)) state.listing_until = p.listing_until;
     if (p.stock_cache && typeof p.stock_cache === "object") state.stock_cache = p.stock_cache;
     if (typeof p.low_stock_warned_date === "string") state.low_stock_warned_date = p.low_stock_warned_date;
+    if (Number.isInteger(p.last_batch_count) && p.last_batch_count >= 0 && p.last_batch_count <= MAX_COUNT) state.last_batch_count = p.last_batch_count;
+    if (Array.isArray(p.last_batch)) {
+      state.last_batch = p.last_batch.filter((e) => e && Number.isInteger(e.idx) && typeof e.rel_id === "string" && Number.isInteger(e.total)).slice(0, MAX_COUNT);
+    }
   } catch (err) {
     console.error("Gagal parse state topik:", String(err));
   }
@@ -370,6 +376,36 @@ function describeAmbil(mode, keyword, count, source) {
   return `${count} video reguler`;
 }
 
+// "kirim ulang 3 dari 10" / "kirim ulang 3,5" — kirim ulang nomor
+// tertentu dari batch terakhir (mis. yang berubah jadi GIF sehingga
+// namanya hilang). Tanpa "dari N", N diambil dari batch terakhir
+// yang tercatat di state. Urutan used_files di KV adalah urutan
+// kirim, jadi N file terpakai terakhir = batch terakhir 1..N,
+// selama belum ada ambil lain sesudahnya.
+function parseKirimUlang(text) {
+  const match = (text || "").trim().match(/^kirim\s+ulang\s+(.+)$/i);
+  if (!match) return { matched: false };
+  let rest = match[1].trim().toLowerCase();
+  let total = null;
+  const dari = rest.match(/\bdari\s+(\d{1,3})\s*$/);
+  if (dari) {
+    total = Number.parseInt(dari[1], 10);
+    rest = rest.slice(0, dari.index).trim();
+  }
+  const parts = rest.split(/[\s,]+/).filter(Boolean);
+  const indices = [];
+  let invalid = !parts.length || (total !== null && (total < 1 || total > MAX_COUNT));
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) { invalid = true; continue; }
+    const value = Number.parseInt(part, 10);
+    if (value < 1 || value > MAX_COUNT || (total !== null && value > total)) invalid = true;
+    else if (!indices.includes(value)) indices.push(value);
+  }
+  indices.sort((a, b) => a - b);
+  if (!indices.length) invalid = true;
+  return { matched: true, indices, total, invalid };
+}
+
 function recordTaken(state, count) {
   const today = getTodayWIB();
   if (state.last_taken_date === today) state.today_count += count;
@@ -435,8 +471,10 @@ async function dispatchAmbil(env, { chatId, threadId, key, state, count, mode, k
     last_taken_date: state.last_taken_date,
     today_count: state.today_count,
     rendering_until: state.rendering_until,
+    last_batch_count: state.last_batch_count,
   };
   recordTaken(state, count);
+  state.last_batch_count = count;
   state.awaiting_ambil = false;
   state.awaiting_folder = false;
   state.rendering_until = Date.now() + RENDER_LOCK_MS;
@@ -450,6 +488,35 @@ async function dispatchAmbil(env, { chatId, threadId, key, state, count, mode, k
     state.last_taken_date = previous.last_taken_date;
     state.today_count = previous.today_count;
     state.rendering_until = previous.rendering_until;
+    state.last_batch_count = previous.last_batch_count;
+    await writeTopicState(env, key, state);
+    return { status: "failed", httpStatus: result.status, detail: result.detail };
+  }
+  return { status: "dispatched" };
+}
+
+async function dispatchKirimUlang(env, { chatId, threadId, key, state, indices, total }) {
+  if (state.rendering_until > Date.now()) return { status: "busy" };
+  const gh = githubConfig(env);
+  if (!gh.owner || !gh.repo || !gh.pat) return { status: "config" };
+  const previousRendering = state.rendering_until;
+  state.awaiting_ambil = false;
+  state.awaiting_folder = false;
+  state.rendering_until = Date.now() + RENDER_LOCK_MS;
+  await writeTopicState(env, key, state);
+  // Spesifikasi nomor menumpang field keyword agar client_payload
+  // tetap tepat 10 properti (batas GitHub). Format "3,5/10".
+  const result = await dispatchToGitHub(
+    env,
+    buildClientPayload({
+      chatId, threadId, key, state,
+      count: indices.length, mode: "regular",
+      keyword: `${indices.join(",")}/${total}`,
+      job: "kirim_ulang", source: "mixed",
+    })
+  );
+  if (!result.ok) {
+    state.rendering_until = previousRendering;
     await writeTopicState(env, key, state);
     return { status: "failed", httpStatus: result.status, detail: result.detail };
   }
@@ -526,6 +593,9 @@ const USAGE_TEXT = [
   "    • ambil cushion merk a 20  winning cushion merk A saja",
   "    Stok winning tidak terkuras oleh 'ambil N' biasa, dan",
   "    kekurangan stok winning tidak diisi dari batch reguler.",
+  "    • kirim ulang 3 dari 10  kirim ulang nomor 3 dari batch",
+  "                             terakhir (mis. yang jadi GIF);",
+  "                             jangan ambil batch baru dulu",
   "",
   "Video dicuci bersih: H.264 1080x1920 30fps, metadata dibuang,",
   "tanpa audio, tanpa outro, durasi utuh. Anti-duplikat per topik.",
@@ -668,6 +738,46 @@ async function handleTelegramUpdate(request, env) {
 
     const reply = (message) => sendTelegramMessage(env, chatId, message, threadId);
     const ok = () => new Response("OK", { status: 200 });
+
+    // --- Jalur kirim ulang nomor tertentu dari batch terakhir ---
+    const kirimUlang = parseKirimUlang(text);
+    if (kirimUlang.matched) {
+      if (!env.STOCK_STORE) {
+        await reply(KV_MISSING_WARNING);
+        return ok();
+      }
+      const state = await readTopicState(env, chatId, threadId);
+      if (!state.folder_url) {
+        await reply("⚠️ Folder stok belum diatur di topik ini. Ketik /folder lalu kirim link folder induk stok-video.");
+        return ok();
+      }
+      const total = kirimUlang.total || state.last_batch_count || 0;
+      if (kirimUlang.invalid || !total || kirimUlang.indices.some((i) => i > total)) {
+        await reply(
+          "⚠️ Format kirim ulang: kirim ulang <nomor> dari <total batch terakhir>.\n" +
+            "Contoh: kirim ulang 3 dari 10, atau kirim ulang 3,5 dari 10.\n" +
+            "Hanya untuk batch terakhir dan sebelum ambil batch baru."
+        );
+        return ok();
+      }
+      if (state.used_files.length < total) {
+        await reply(`⚠️ Catatan file terpakai topik ini hanya ${state.used_files.length}, belum cukup untuk batch ${total}. Kirim ulang dibatalkan agar tidak salah video.`);
+        return ok();
+      }
+      const outcome = await dispatchKirimUlang(env, {
+        chatId, threadId, key, state, indices: kirimUlang.indices, total,
+      });
+      if (outcome.status === "busy") {
+        await reply("⏳ Batch sebelumnya masih berjalan untuk topik ini. Tunggu sampai selesai, lalu kirim ulang lagi.");
+      } else if (outcome.status === "config") {
+        await reply("❌ Konfigurasi Worker belum lengkap (GITHUB_OWNER/GITHUB_REPO/GITHUB_PAT). Hubungi admin bot.");
+      } else if (outcome.status === "failed") {
+        await reply(`❌ Gagal memicu proses di GitHub Actions (HTTP ${outcome.httpStatus}). Coba lagi beberapa saat.`);
+      } else {
+        await reply(`⏳ Siap! Mengirim ulang nomor ${kirimUlang.indices.join(", ")} dari batch terakhir ${total} video. Stok tidak ditandai ulang dan hitungan hari ini tidak bertambah.`);
+      }
+      return ok();
+    }
 
     // --- Jalur ambil (teks biasa maupun /ambil) ---
     const ambil = parseAmbil(text);
@@ -1212,6 +1322,7 @@ async function handleUsedFiles(request, env) {
     ok: true,
     used_files: state.used_files,
     broken_files: state.broken_files,
+    last_batch: state.last_batch,
   });
 }
 
@@ -1230,7 +1341,8 @@ async function handleMarkUsed(request, env) {
     (body.used_files === undefined &&
       body.broken_files === undefined &&
       body.batch_done !== true &&
-      body.stock_cache === undefined)
+      body.stock_cache === undefined &&
+      body.last_batch === undefined)
   ) {
     return jsonResponse({ ok: false, error: "payload tidak valid" }, 400);
   }
@@ -1245,6 +1357,13 @@ async function handleMarkUsed(request, env) {
   state.broken_files = [...brokenSet];
   if (body.stock_cache && typeof body.stock_cache === "object") {
     state.stock_cache = body.stock_cache;
+  }
+  if (Array.isArray(body.last_batch)) {
+    // Peta nomor caption -> file batch terakhir, agar kirim ulang
+    // tetap tepat walau ada video gagal di tengah batch.
+    state.last_batch = body.last_batch
+      .filter((e) => e && Number.isInteger(e.idx) && e.idx >= 1 && e.idx <= MAX_COUNT && typeof e.rel_id === "string" && Number.isInteger(e.total) && e.total >= 1 && e.total <= MAX_COUNT)
+      .slice(0, MAX_COUNT);
   }
   if (body.batch_done === true) {
     state.rendering_until = 0;
@@ -1354,6 +1473,7 @@ export default {
 // Diekspor untuk tes unit (node --test); tidak dipakai runtime Worker.
 export const __test = {
   parseAmbil,
+  parseKirimUlang,
   buildClientPayload,
   isChatAllowed,
   parseTopicState,

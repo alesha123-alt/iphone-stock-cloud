@@ -313,3 +313,15 @@ test("/daftar admin grup mendaftarkan topik hook + /hook-send terkirim ke topik 
     }
   );
 });
+
+test("parseKirimUlang: nomor dari batch terakhir", () => {
+  const { parseKirimUlang } = __test;
+  assert.deepEqual(parseKirimUlang("kirim ulang 3 dari 10"), {
+    matched: true, indices: [3], total: 10, invalid: false,
+  });
+  assert.deepEqual(parseKirimUlang("kirim ulang 5,3 dari 10").indices, [3, 5]);
+  assert.equal(parseKirimUlang("kirim ulang 3").total, null);
+  assert.equal(parseKirimUlang("kirim ulang 11 dari 10").invalid, true);
+  assert.equal(parseKirimUlang("kirim ulang abc dari 10").invalid, true);
+  assert.equal(parseKirimUlang("ambil 10").matched, false);
+});
