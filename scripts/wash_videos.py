@@ -575,12 +575,52 @@ def send_telegram_video(video_path, caption, duration=None):
         data["duration"] = int(round(duration))
     if caption:
         data["caption"] = caption[:1024]
-    with open(video_path, "rb") as video_file:
-        response = telegram_post(
-            "sendVideo", data, timeout=600, files={"video": video_file}
-        )
-    if response.status_code != 200:
-        raise RuntimeError(f"sendVideo gagal HTTP {response.status_code}")
+    # Upload ke Telegram kadang menggantung di satu koneksi lambat
+    # (terjadi 2026-12-22: status "Mengirim 1/5" diam ~9 menit).
+    # Batas per percobaan dipendekkan dan dicoba ulang lewat koneksi
+    # baru; perilaku lain (format, caption, urutan) tidak berubah.
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            with open(video_path, "rb") as video_file:
+                response = telegram_post(
+                    "sendVideo", data, timeout=(15, 180),
+                    files={"video": video_file},
+                )
+        except requests.RequestException as exc:
+            last_error = exc
+            print(f"[telegram] sendVideo percobaan {attempt} "
+                  f"gagal: {type(exc).__name__}", flush=True)
+            if attempt < 3:
+                edit_status(
+                    f"🔁 Upload ke Telegram lambat, mencoba lagi "
+                    f"({attempt + 1}/3)...")
+                time.sleep(5 * attempt)
+            continue
+        if response.status_code == 200:
+            return
+        last_error = RuntimeError(
+            f"sendVideo gagal HTTP {response.status_code}")
+        if response.status_code == 429:
+            try:
+                wait = int(response.json()["parameters"]["retry_after"])
+            except Exception:
+                wait = 15
+            print(f"[telegram] sendVideo kena batas Telegram, "
+                  f"tunggu {wait} detik", flush=True)
+            if attempt < 3:
+                edit_status(
+                    f"⏳ Telegram menyuruh tunggu {wait} detik, "
+                    f"lalu kirim ulang otomatis...")
+                time.sleep(min(wait, 90))
+            continue
+        if response.status_code < 500:
+            break
+        print(f"[telegram] sendVideo percobaan {attempt} "
+              f"HTTP {response.status_code}", flush=True)
+        if attempt < 3:
+            time.sleep(5 * attempt)
+    raise last_error
 
 
 # ---------------------------------------------------------------------------

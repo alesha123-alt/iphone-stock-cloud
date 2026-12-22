@@ -299,6 +299,60 @@ def test_pick_resend_items_last_batch_map_skips_failures():
     assert picked[0][1]["rel_id"] == "batch/b/v3.mp4"
 
 
+
+def test_send_video_retries_on_slow_upload():
+    # Upload menggantung (timeout) lalu berhasil di percobaan kedua.
+    import requests as _rq
+    calls = []
+
+    class Resp:
+        status_code = 200
+
+    def fake_post(method, data, timeout=30, files=None):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise _rq.ReadTimeout("lambat")
+        return Resp()
+
+    orig_post, orig_sleep, orig_req = wv.telegram_post, wv.time.sleep, wv.requests
+    wv.telegram_post, wv.requests = fake_post, _rq
+    wv.time.sleep = lambda *_: None
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "v.mp4"
+            f.write_bytes(b"x" * 100)
+            wv.send_telegram_video(f, caption="1/5", duration=10)
+    finally:
+        wv.telegram_post, wv.time.sleep, wv.requests = orig_post, orig_sleep, orig_req
+    assert len(calls) == 2
+    assert calls[0] == (15, 180)
+
+
+def test_send_video_gives_up_after_three_attempts():
+    import requests as _rq
+    calls = []
+
+    def fake_post(method, data, timeout=30, files=None):
+        calls.append(1)
+        raise _rq.ConnectTimeout("putus")
+
+    orig_post, orig_sleep, orig_req = wv.telegram_post, wv.time.sleep, wv.requests
+    wv.telegram_post, wv.requests = fake_post, _rq
+    wv.time.sleep = lambda *_: None
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            f = Path(td) / "v.mp4"
+            f.write_bytes(b"x" * 100)
+            try:
+                wv.send_telegram_video(f, caption="1/5", duration=10)
+                raise AssertionError("harusnya gagal")
+            except _rq.ConnectTimeout:
+                pass
+    finally:
+        wv.telegram_post, wv.time.sleep, wv.requests = orig_post, orig_sleep, orig_req
+    assert len(calls) == 3
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
