@@ -429,8 +429,14 @@ def pick_resend_items(items, used_ordered, indices, total, last_batch=None):
         if isinstance(e, dict) and e.get("total") == total
         and isinstance(e.get("idx"), int) and isinstance(e.get("rel_id"), str)
     }
-    if all(idx in mapped for idx in indices):
-        return [(idx, by_rel_id.get(mapped[idx])) for idx in indices]
+    if mapped:
+        # Peta batch terakhir ada: nomor yang tidak ada di peta adalah
+        # nomor yang gagal terkirim, file-nya tidak tercatat. Jangan
+        # menebak dari urutan used_files — tebakan itu menggeser nomor
+        # dan mengirim ulang video tetangganya (terjadi 2026-12-22:
+        # kirim ulang 3 dari 5 malah mengirim nomor 2 lagi).
+        return [(idx, by_rel_id.get(mapped[idx]) if idx in mapped else None)
+                for idx in indices]
     # Cadangan batch lama sebelum peta tercatat: total entri
     # terpakai terakhir adalah batch itu nomor 1..total.
     if len(used_ordered) < total:
@@ -1161,6 +1167,7 @@ def main():
     sent_entries = []
     newly_broken = []
     failures = []
+    retry_jobs = []
     sync_failed = False
     batch_stamp = datetime.now(timezone(timedelta(hours=7))).strftime(
         "%Y%m%d_%H%M%S"
@@ -1182,6 +1189,7 @@ def main():
                 continue
             except Exception as exc:
                 failures.append(idx)
+                retry_jobs.append((idx, item, output_path))
                 print(f"[batch] Video {idx}/{total} gagal: {type(exc).__name__}", flush=True)
                 edit_status(f"⚠️ Video {idx}/{total} gagal diproses. Melanjutkan...")
                 continue
@@ -1194,6 +1202,7 @@ def main():
                 )
             except Exception as exc:
                 failures.append(idx)
+                retry_jobs.append((idx, item, output_path))
                 print(f"[batch] Kirim video {idx}/{total} gagal: {type(exc).__name__}", flush=True)
                 continue
             newly_used.append(item["rel_id"])
@@ -1201,6 +1210,29 @@ def main():
             if report_progress(used=[item["rel_id"]]) == "failed":
                 sync_failed = True
             edit_status(f"✅ Terkirim {len(newly_used)}/{total} video ({lane})...")
+
+    # Nomor yang gagal dicoba ulang sekali di akhir batch, supaya
+    # urutan tidak lompat dan tidak perlu kirim ulang manual.
+    for idx, item, output_path in retry_jobs:
+        edit_status(f"🔁 Mencoba ulang video {idx}/{total}...")
+        try:
+            info = wash_one(item, output_path)
+            send_telegram_video(
+                output_path,
+                caption=caption_for(item, idx, total),
+                duration=info["duration"],
+            )
+        except Exception as exc:
+            print(f"[batch] Ulang video {idx}/{total} tetap gagal: "
+                  f"{type(exc).__name__}", flush=True)
+            continue
+        failures.remove(idx)
+        newly_used.append(item["rel_id"])
+        sent_entries.append({"idx": idx, "rel_id": item["rel_id"],
+                             "total": total})
+        if report_progress(used=[item["rel_id"]]) == "failed":
+            sync_failed = True
+        edit_status(f"✅ Terkirim {len(newly_used)}/{total} video ({lane})...")
 
     # Hitungan akhir setelah batch ini.
     final_counts = stock_counts(

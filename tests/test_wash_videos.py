@@ -353,6 +353,22 @@ def test_send_video_gives_up_after_three_attempts():
     assert len(calls) == 3
 
 
+
+def test_pick_resend_failed_number_never_guesses_neighbor():
+    # Nomor 3 gagal terkirim: tidak ada di peta batch terakhir.
+    # Kirim ulang 3 harus None, bukan video nomor 2 (bug 2026-12-22).
+    items = [{"rel_id": f"batch/b/v{i}.mp4"} for i in range(1, 7)]
+    last_batch = [
+        {"idx": i, "rel_id": f"batch/b/v{i}.mp4", "total": 5}
+        for i in (1, 2, 4, 5)
+    ]
+    used_ordered = [f"batch/b/v{i}.mp4" for i in (6, 1, 2, 4, 5)]
+    picked = wv.pick_resend_items(items, used_ordered, [3], 5, last_batch)
+    assert picked == [(3, None)]
+    picked = wv.pick_resend_items(items, used_ordered, [4], 5, last_batch)
+    assert picked[0][1]["rel_id"] == "batch/b/v4.mp4"
+
+
 if __name__ == "__main__":
     failures = 0
     for name, fn in sorted(globals().items()):
